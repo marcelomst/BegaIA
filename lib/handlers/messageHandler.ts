@@ -8162,6 +8162,44 @@ async function bodyLLM(pre: PreLLMResult): Promise<any> {
       const safeLeadGuestName = extractSafeCreateTemporalLeadGuestName(userTxtFast);
       if (safeLeadGuestName) explicitTurnSlotsFast.guestName = safeLeadGuestName;
     }
+    const fastTemporalSideIntent = detectModifyTemporalSideIntent(userTxtFast, drFast);
+    const draftContextFast = pre.st?.activeReservationContext;
+    const collectingCreateDraftFast =
+      draftContextFast?.kind === "draft" &&
+      draftContextFast.phase === "collecting" &&
+      getConversationFocus(pre.st)?.subFlow === "create";
+    const priorCreateSlotsFast = pre.st?.reservationSlots;
+    const currentTurnCheckInFast = explicitTurnSlotsFast.checkIn || drFastRaw.checkIn;
+    if (
+      fastPathSubFlow === "create" &&
+      explicitCreateIntentFast &&
+      !isEventLikeMessage &&
+      currentTurnCheckInFast &&
+      !explicitTurnSlotsFast.checkOut &&
+      !drFastRaw.checkOut &&
+      fastTemporalSideIntent !== "checkOut" &&
+      !(collectingCreateDraftFast && !priorCreateSlotsFast?.checkIn &&
+        !wantsAdditionalReservation(userTxtFast, pre.st))
+    ) {
+      const repeatsActiveCheckIn =
+        collectingCreateDraftFast &&
+        priorCreateSlotsFast?.checkIn === currentTurnCheckInFast &&
+        !priorCreateSlotsFast.checkOut &&
+        /^(?:hola,\s+)?(?:para )?la misma reserva\b/.test(normalizedUserTxtFast);
+      const draft = validateCreateDraftConsistency(pre.lang, mergeReservationSlots(
+        repeatsActiveCheckIn ? priorCreateSlotsFast : undefined,
+        explicitTurnSlotsFast,
+        { checkIn: currentTurnCheckInFast }
+      ));
+      await persistCreateDraftSnapshot(pre, draft.sanitizedSlots);
+      return {
+        finalText: draft.valid ? buildAskMissingDate(pre.lang, "checkOut", "create") : draft.message,
+        nextCategory: "reservation",
+        nextSlots: { ...draft.sanitizedSlots },
+        needsSupervision,
+        graphResult: null,
+      };
+    }
     const currentTurnReadyCreateFastSlots = mergeReservationSlots(
       pre.st?.reservationSlots,
       nextSlots,
@@ -8259,7 +8297,6 @@ async function bodyLLM(pre: PreLLMResult): Promise<any> {
         graphResult: null,
       };
     }
-    const fastTemporalSideIntent = detectModifyTemporalSideIntent(userTxtFast, drFast);
     const explicitCheckOutFast =
       fastTemporalSideIntent === "checkOut" ||
       Boolean(explicitTurnSlotsFast.checkOut && !explicitTurnSlotsFast.checkIn);

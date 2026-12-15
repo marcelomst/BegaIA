@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { formatDateISO, futureMonthDayReservationRange } from "../utils/reservationDates";
+import { formatDateDDMMYYYY, formatDateISO, futureMonthDayReservationRange } from "../utils/reservationDates";
 
 let currentState: any = null;
 let guestRecord: any = null;
@@ -13,6 +13,7 @@ const commonBinding = vi.hoisted(() => vi.fn());
 const twilioBinding = vi.fn();
 const sendTwilioReply = vi.fn(async (_input: { body: string }) => ({ sid: "SM_SYNTHETIC_OUT" }));
 const modifyReservationMock = vi.hoisted(() => vi.fn(async () => ({ ok: true, message: "ok" })));
+const cancelReservationMock = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/pipeline/handleChannelMessage", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/pipeline/handleChannelMessage")>();
@@ -252,6 +253,7 @@ vi.mock("@/lib/agents/stateUpdaterAgent", () => ({
 vi.mock("@/lib/agents/reservations", () => ({
   confirmAndCreate: confirmAndCreateMock,
   modifyReservation: modifyReservationMock,
+  cancelReservation: cancelReservationMock,
 }));
 vi.mock("@/lib/handlers/pipeline/availability", async () => {
   const actual = await vi.importActual<typeof import("@/lib/handlers/pipeline/availability")>("@/lib/handlers/pipeline/availability");
@@ -1025,6 +1027,7 @@ describe("reproducción multicanal de reservas con fechas sin año explícito", 
   let dates: { checkIn: string; checkOut: string };
   let slots: { checkIn: string; checkOut: string; roomType: string; numGuests: string };
   let oldCheckIn: string;
+  let checkInText: string;
 
   beforeEach(async () => {
     const previous = process.env.FORCE_GENERATION;
@@ -1054,6 +1057,7 @@ describe("reproducción multicanal de reservas con fechas sin año explícito", 
     vi.setSystemTime(new Date(date));
     const range = futureMonthDayReservationRange(12, 25, 27);
     dates = { checkIn: range.checkInISO, checkOut: range.checkOutISO };
+    checkInText = formatDateDDMMYYYY(range.checkIn);
     slots = { ...dates, roomType: "triple", numGuests: "3" };
     oldCheckIn = formatDateISO(new Date(Date.UTC(range.checkIn.getUTCFullYear(), 11, 10)));
   });
@@ -1090,12 +1094,12 @@ describe("reproducción multicanal de reservas con fechas sin año explícito", 
     });
   }
 
-  async function submitWhatsApp(id: string) {
+  async function submitWhatsApp(id: string, content = B) {
     const { POST } = await import("@/app/api/webhooks/whatsapp/twilio/route");
     const result = await POST(new Request("http://localhost/api/webhooks/whatsapp/twilio", {
       method: "POST",
       body: new URLSearchParams({
-        From: phone, To: "whatsapp:+15550100001", Body: B, MessageSid: id,
+        From: phone, To: "whatsapp:+15550100001", Body: content, MessageSid: id,
       }),
     }));
     expect(result.status).toBe(200);
@@ -1174,6 +1178,153 @@ describe("reproducción multicanal de reservas con fechas sin año explícito", 
       hotelId, name: expect.stringMatching(/^Martín P\.?$/), firstName: "Martín",
     });
     expectCreateQuote("Ana Perez", result.response, "Martín");
+  });
+
+  it.each([
+    { scenario: "limpia", channel: "web", material: false },
+    { scenario: "reserva material sin fechas", channel: "web", material: true, undated: true },
+    { scenario: "slots antiguos", channel: "web", material: true, stale: true },
+    { scenario: "historial distinto", channel: "web", material: true, stale: true, history: "10 de diciembre" },
+    { scenario: "historial igual", channel: "web", material: true, stale: true, history: "25 de diciembre" },
+    { scenario: "historial igual", channel: "email", material: true, stale: true, history: "25 de diciembre" },
+    { scenario: "historial igual", channel: "whatsapp", material: true, stale: true, history: "25 de diciembre" },
+    { scenario: "propuesta anterior", channel: "web", material: false, quotedDraft: true },
+  ] as const)("A1 $channel · $scenario conserva solo el check-in del nuevo Create", async (fixture) => {
+    const { channel, material } = fixture;
+    const conversationId = `repro-a1-${channel}`;
+    const sender = channel === "email" ? email : channel === "whatsapp" ? phone : "guest";
+    const id = `a1-${channel}`;
+    const guestName = "Ana Perez";
+    const content = `Quisiera reservar una triple para tres personas a nombre de ${guestName}, con check-in el ${checkInText}.`;
+    const reservationId = "R-SYNTHETIC";
+    const previousSlots = { ...slots, checkIn: oldCheckIn, guestName: "Huésped anterior" };
+    const lastReservation = material ? {
+      reservationId, status: "created",
+      ...("undated" in fixture ? {} : previousSlots),
+    } : undefined;
+    currentState = material ? {
+      salesStage: "close", conversationStage: "reservation_confirmed", lastCategory: "reservation",
+      lastReservation,
+      activeReservationContext: { kind: "reservation", reservationId, updatedAt: date },
+      ...("stale" in fixture ? { reservationSlots: previousSlots } : {}),
+    } : null;
+    if ("quotedDraft" in fixture) {
+      currentState = {
+        salesStage: "quote", conversationStage: "reservation_quoted", lastCategory: "reservation",
+        activeFlow: "reservation", desiredAction: "create",
+        reservationSlots: previousSlots,
+        activeReservationContext: { kind: "draft", phase: "quoted", updatedAt: date },
+        lastProposal: { available: true, snapshot: previousSlots },
+      };
+    }
+    reproStateScope = { hotelId, conversationId };
+    if ("history" in fixture) {
+      persistedMessages.push({
+        hotelId, channel, conversationId, sender, role: "user",
+        content: `Quisiera llegar el ${fixture.history}.`,
+        timestamp: "2026-11-25T13:00:00.000Z",
+      });
+    }
+
+    let reply: string;
+    if (channel === "email") {
+      reply = (await submitEmail(content, conversationId, id)).response;
+    } else if (channel === "whatsapp") {
+      twilioBinding.mockResolvedValue(conversationId);
+      expect(await submitWhatsApp(id, content)).toMatchObject({ ok: true });
+      expect(sendTwilioReply).toHaveBeenCalledTimes(1);
+      reply = sendTwilioReply.mock.calls[0]![0].body;
+    } else {
+      const { handleChannelMessage } = await import("@/lib/pipeline/handleChannelMessage");
+      reply = (await handleChannelMessage({
+        query: content, hotelId, channel, conversationId, sourceMsgId: id, sender, guestId: sender,
+        mode: "automatic", lang: "es",
+      })).response;
+    }
+
+    expectTurn(channel, conversationId, content, sender);
+    expect(confirmAndCreateMock).not.toHaveBeenCalled();
+    expect(modifyReservationMock).not.toHaveBeenCalled();
+    expect(currentState?.lastReservation).toEqual(lastReservation);
+    expect.soft(runAvailabilityCheckMock).not.toHaveBeenCalled();
+    expect.soft(currentState?.lastProposal).toBeFalsy();
+    expect.soft(currentState).toMatchObject({
+      activeFlow: "reservation", desiredAction: "create",
+      activeReservationContext: { kind: "draft", phase: "collecting" },
+      reservationSlots: { checkIn: dates.checkIn, guestName, roomType: slots.roomType, numGuests: slots.numGuests },
+    });
+    expect.soft(currentState?.reservationSlots?.checkOut).toBeUndefined();
+    expect.soft(reply).toMatch(/confirmarme también la fecha de check-out/i);
+    expect.soft(reply).not.toMatch(/inconsisten|disponible|tarifa|fecha de check-in/i);
+  });
+
+  it.each([
+    { scenario: "mismo borrador aislado", reference: "Para la misma reserva, ", sameDraft: true, material: false },
+    { scenario: "sin referencia al borrador", reference: "", sameDraft: false, material: false },
+    { scenario: "con reserva material previa", reference: "Para la misma reserva, ", sameDraft: true, material: true },
+    { scenario: "con saludo previo", reference: "Hola, para la misma reserva, ", sameDraft: true, material: false },
+  ])("protege la identidad del borrador al reiterar check-in · $scenario", async ({ reference, sameDraft, material }) => {
+    const conversationId = "repro-a1-repeated-checkin";
+    const guestName = "Ana Perez";
+    const draft = { checkIn: dates.checkIn, guestName, roomType: slots.roomType, numGuests: slots.numGuests };
+    const content = `${reference}quisiera reservar con check-in el ${checkInText}`;
+    const lastReservation = material ? {
+      reservationId: "R-SYNTHETIC", status: "created",
+      checkIn: oldCheckIn, checkOut: futureMonthDayReservationRange(12, 10, 12).checkOutISO,
+      guestName: "Huésped anterior", roomType: "doble", numGuests: "2",
+    } : undefined;
+    currentState = {
+      salesStage: "qualify", conversationStage: "reservation_collecting", lastCategory: "reservation",
+      activeFlow: "reservation", desiredAction: "create",
+      activeReservationContext: { kind: "draft", phase: "collecting", updatedAt: date },
+      reservationSlots: draft,
+      lastReservation,
+    };
+    reproStateScope = { hotelId, conversationId };
+    const { handleChannelMessage } = await import("@/lib/pipeline/handleChannelMessage");
+    const result = await handleChannelMessage({
+      query: content, hotelId, channel: "web", conversationId, sourceMsgId: "a1-repeated-checkin",
+      sender: "guest", guestId: "guest", mode: "automatic", lang: "es",
+    });
+
+    expectTurn("web", conversationId, content, "guest");
+    expect(result.response).toMatch(/confirmarme también la fecha de check-out/i);
+    expect(runAvailabilityCheckMock).not.toHaveBeenCalled();
+    expect(confirmAndCreateMock).not.toHaveBeenCalled();
+    expect(modifyReservationMock).not.toHaveBeenCalled();
+    expect(cancelReservationMock).not.toHaveBeenCalled();
+    expect(currentState?.lastReservation).toEqual(lastReservation);
+    expect(currentState).toMatchObject({
+      activeFlow: "reservation", desiredAction: "create",
+      activeReservationContext: { kind: "draft", phase: "collecting" },
+    });
+    expect(currentState?.reservationSlots).toEqual({
+      ...(sameDraft ? draft : { checkIn: dates.checkIn }), locale: "es",
+    });
+  });
+
+  it("conserva el check-in cuando un Create activo recibe su checkout numérico", async () => {
+    const conversationId = "repro-a1-active";
+    const guestName = "Ana Perez";
+    const content = dates.checkOut.split("-").reverse().join("/");
+    currentState = {
+      salesStage: "qualify", conversationStage: "reservation_collecting", lastCategory: "reservation",
+      activeFlow: "reservation", desiredAction: "create",
+      activeReservationContext: { kind: "draft", phase: "collecting", updatedAt: date },
+      reservationSlots: { checkIn: dates.checkIn, guestName, roomType: slots.roomType, numGuests: slots.numGuests },
+    };
+    reproStateScope = { hotelId, conversationId };
+    const { handleChannelMessage } = await import("@/lib/pipeline/handleChannelMessage");
+    const result = await handleChannelMessage({
+      query: content, hotelId, channel: "web", conversationId, sourceMsgId: "a1-active", sender: "guest",
+      guestId: "guest", mode: "automatic", lang: "es",
+    });
+    expectTurn("web", conversationId, content, "guest");
+    expect(currentState?.reservationSlots).toMatchObject({ ...slots, guestName });
+    expect(result.response).toBe(fixtureQuote(slots.roomType, guestName));
+    expect(runAvailabilityCheckMock).toHaveBeenCalledTimes(1);
+    expect(confirmAndCreateMock).not.toHaveBeenCalled();
+    expect(modifyReservationMock).not.toHaveBeenCalled();
   });
 
   it.each([
