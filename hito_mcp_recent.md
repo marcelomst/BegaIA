@@ -10,7 +10,16 @@ No reemplaza el historial completo.
 
 recent_hitos_count: 10
 
-## 1. FIX-MULTICHANNEL-CREATE-DATE-PRESERVATION-F2-01
+## 1. FIX-MULTICHANNEL-CREATE-CONTEXT-ISOLATION-A1-01
+
+- Identificador: `FIX-MULTICHANNEL-CREATE-CONTEXT-ISOLATION-A1-01`
+- Nombre: `record A1 create context isolation`
+- Commit técnico: `81bca3930e9cbaf4cd1baa67625115984e3a42f1`.
+- Push técnico: confirmado sobre `origin/main`.
+- Estado documental: `DOCUMENTACION_PREPARADA`. El cierre requiere commit y push documentales por AH y verificación HDOC(CLOSE).
+- Descripción breve: Aísla un Create parcial nuevo de los slots previos y preserva la reserva material previa. Si el turno identifica el mismo borrador activo, conserva titular, habitación, huéspedes y check-in mientras solicita checkout. Validación sintética auditada por Guardian con 1697 pruebas core aprobadas en 210 archivos, typecheck y git diff --check aprobados. F3 sigue pendiente como intervención independiente.
+
+## 2. FIX-MULTICHANNEL-CREATE-DATE-PRESERVATION-F2-01
 
 - Identificador: `FIX-MULTICHANNEL-CREATE-DATE-PRESERVATION-F2-01`
 - Nombre: `record F2 create date preservation`
@@ -19,7 +28,7 @@ recent_hitos_count: 10
 - Estado documental: `DOCUMENTACION_PREPARADA`. El cierre requiere commit, push y validación HDOC(CLOSE).
 - Descripción breve: Preserva el rango explícito de Create frente a una lectura temporal parcial. La regresión sintética verificó una cotización coherente y conservó la reserva previa. Guardian informó 1684 pruebas core aprobadas. F3 queda pendiente como hito independiente.
 
-## 2. DOC-AGPT-TASK-REPRIORITIZATION-01
+## 3. DOC-AGPT-TASK-REPRIORITIZATION-01
 
 - Identificador: `DOC-AGPT-TASK-REPRIORITIZATION-01`
 - Nombre: `record Demo stabilization reprioritization`
@@ -33,7 +42,7 @@ recent_hitos_count: 10
   corrige regresiones, autoriza implementacion o acredita readiness,
   despliegue Frozen, inicializacion Astra o aislamiento operacional.
 
-## 3. INFRA-DEMO-ASTRA-BASELINE-CONTRACT-01
+## 4. INFRA-DEMO-ASTRA-BASELINE-CONTRACT-01
 
 - Identificador: `INFRA-DEMO-ASTRA-BASELINE-CONTRACT-01`
 - Nombre: `record synthetic Astra baseline contract`
@@ -47,7 +56,7 @@ recent_hitos_count: 10
   API; no provisiona un keyspace real, no habilita apply, no acredita
   aislamiento Astra ni concede promocion, cutover o Demo Comercial congelada.
 
-## 4. INFRA-DEMO-CODE-ISOLATION-01
+## 5. INFRA-DEMO-CODE-ISOLATION-01
 
 - Identificador: `INFRA-DEMO-CODE-ISOLATION-01`
 - Nombre: `record Demo code isolation contract`
@@ -61,7 +70,7 @@ recent_hitos_count: 10
   acredita una imagen final, publicacion, promocion, cutover ni Demo Comercial
   congelada.
 
-## 5. DOC-AGPT-TASK-UPDATE-01
+## 6. DOC-AGPT-TASK-UPDATE-01
 
 - Identificador: `DOC-AGPT-TASK-UPDATE-01`
 - Nombre: `record AGPT task tracker update`
@@ -74,7 +83,7 @@ recent_hitos_count: 10
   `INFRA-DEMO-CODE-ISOLATION-01` sin autorizacion de implementacion e incorpora
   `OBS-EMAIL-HEARTBEAT-WITHOUT-LOCK` como observacion P2 pendiente y separada.
 
-## 6. DOC-AGPT-TASK-TRACKING-01
+## 7. DOC-AGPT-TASK-TRACKING-01
 
 - Identificador: `DOC-AGPT-TASK-TRACKING-01`
 - Nombre: `record AGPT operational task tracker`
@@ -87,7 +96,7 @@ recent_hitos_count: 10
   planificacion, evidencia operacional Email y backlog historico sin autorizar
   implementacion, Git write, configuracion externa ni despliegues.
 
-## 7. SEC-EMAIL-WORKER-SMTP-RECIPIENT-ALLOWLIST-01
+## 8. SEC-EMAIL-WORKER-SMTP-RECIPIENT-ALLOWLIST-01
 
 - Identificador: `SEC-EMAIL-WORKER-SMTP-RECIPIENT-ALLOWLIST-01`
 - Nombre: `enforce SMTP recipient allowlist`
@@ -100,7 +109,7 @@ recent_hitos_count: 10
   destinatarios ambiguos; no acredita ejecución del Email Worker, conexiones
   o envíos SMTP reales ni configuración operacional de la allowlist.
 
-## 8. FIX-EMAIL-WORKER-SENDING-DISABLED-GATE-01
+## 9. FIX-EMAIL-WORKER-SENDING-DISABLED-GATE-01
 
 - Identificador: `FIX-EMAIL-WORKER-SENDING-DISABLED-GATE-01`
 - Nombre: `enforce sending-disabled SMTP gate`
@@ -113,7 +122,7 @@ recent_hitos_count: 10
   registrar como enviada una respuesta bloqueada; no acredita conexiones
   reales, ejecución del Email Worker ni readiness operacional o comercial.
 
-## 9. SEC-EMAIL-WORKER-IMAP-TLS-HARDENING-01
+## 10. SEC-EMAIL-WORKER-IMAP-TLS-HARDENING-01
 
 - Identificador: `SEC-EMAIL-WORKER-IMAP-TLS-HARDENING-01`
 - Nombre: `enforce strict IMAP TLS in worker`
@@ -125,16 +134,3 @@ recent_hitos_count: 10
   TLS y validación de certificados estrictos, usando `IMAP_HOST` como host y
   `servername` para conexión inicial y fallback; no acredita conexiones reales,
   compatibilidad multihotel, sanitización de logs ni habilitación operacional.
-
-## 10. FIX-EMAIL-IMAP-PROBE-TLS-SERVERNAME-01
-
-- Identificador: `FIX-EMAIL-IMAP-PROBE-TLS-SERVERNAME-01`
-- Nombre: `set IMAP probe TLS servername`
-- Commit tecnico: `bb711cf1a2dd567b7ba2fc4764e513b81f0097b3`.
-- Push tecnico: confirmado sobre `origin/main`.
-- Estado documental: `DOCUMENTACION_PREPARADA`; cierre sujeto a commit, push y
-  validacion postcommit mediante HDOC(CLOSE).
-- Descripcion breve: Alinea el `servername` TLS del probe IMAP con el mismo
-  `email.imapHost` usado como host, preservando validación de certificados,
-  timeouts, credenciales, fallback y `exact-target`; no corrige ni habilita el
-  Email Worker, cuyo hardening TLS permanece bloqueado para un hito separado.

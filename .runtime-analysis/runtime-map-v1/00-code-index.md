@@ -61,27 +61,27 @@ Por eso:
 
 ---
 
-## Refresh focal vigente — FIX-MULTICHANNEL-CREATE-DATE-PRESERVATION-F2-01
+## Refresh focal vigente — FIX-MULTICHANNEL-CREATE-CONTEXT-ISOLATION-A1-01
 
 ```yaml
-hito_id: FIX-MULTICHANNEL-CREATE-DATE-PRESERVATION-F2-01
-commit_base: 1a0a34e3b766457e4859c1d541d3a0ca65607a40
+hito_id: FIX-MULTICHANNEL-CREATE-CONTEXT-ISOLATION-A1-01
+commit_base: 81bca3930e9cbaf4cd1baa67625115984e3a42f1
 technical_push: confirmed
-previous_snapshot_commit: 28e23cc4bf8235b940df44bbac72d3ac56e48e10
-messageHandler_lines: 15559
-previous_messageHandler_lines: 15554
+previous_snapshot_commit: 1a0a34e3b766457e4859c1d541d3a0ca65607a40
+messageHandler_lines: 15596
+previous_messageHandler_lines: 15559
 scanned_file: lib/handlers/messageHandler.ts
 top_level_code_refs_status: fresh
 internal_code_refs_status: needs_refresh
 global_freshness_claim_allowed: false
 functions:
   preLLM: L6062-L6274
-  bodyLLM: L7548-L14626
-  posLLM: L15121-L15162
-  handleIncomingMessage: L15166-L15559
+  bodyLLM: L7548-L14663
+  posLLM: L15158-L15199
+  handleIncomingMessage: L15203-L15596
 ```
 
-El código añade cinco líneas en `bodyLLM`. Guardian recalculó los cuatro rangos de funciones indicados. Las referencias internas, incluidas las de Create, requieren recálculo antes de usarse sobre este commit.
+A1 añade 37 líneas netas en `bodyLLM`. Guardian recalculó los cuatro rangos de funciones indicados. Las referencias internas requieren recálculo antes de usarse sobre este commit.
 
 ## Snapshot base histórico
 

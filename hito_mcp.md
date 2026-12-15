@@ -19260,3 +19260,50 @@ runtime_boxes_audit:
 **Refresh documental**
 
 El scan de Guardian fija 15559 líneas en `messageHandler.ts`, cinco más que el snapshot previo. Se actualizaron los rangos de `preLLM`, `bodyLLM`, `posLLM` y `handleIncomingMessage`. Las referencias internas quedan `needs_refresh`. El mapa conceptual y el roadmap conservan su alcance.
+
+---
+
+### FIX-MULTICHANNEL-CREATE-CONTEXT-ISOLATION-A1-01
+
+- Fecha del commit técnico: 2026-12-15.
+- Clasificación del cambio: `existing_repo_change`.
+- Clasificación documental: `hito_plus_evolucion` por el refresh físico del Runtime Map V1.
+- Canonicidad: `fortalece` la trazabilidad de Create con referencias de función auditadas y evidencia de paridad.
+- Estado documental: `DOCUMENTACION_PREPARADA`. El cierre requiere commit y push documentales por AH y verificación HDOC(CLOSE).
+
+Aísla un Create parcial nuevo de los slots previos y preserva la reserva material previa. Si el turno identifica el mismo borrador activo, conserva titular, habitación, huéspedes y check-in mientras solicita checkout.
+
+Validación sintética auditada por Guardian con 1697 pruebas core aprobadas en 210 archivos, typecheck y git diff --check aprobados. Las regresiones cubrieron la continuación con reserva material previa, la continuidad tras un saludo, el aislamiento de un Create nuevo, el checkout numérico y la paridad F2. Las operaciones reales sobre proveedores y persistencia externa quedaron fuera de la validación.
+
+F3 sigue pendiente como intervención independiente en el orden vigente.
+
+```yaml
+technical_commit: 81bca3930e9cbaf4cd1baa67625115984e3a42f1
+technical_parent: c58be96c07b3822a7708d9511df409eccb6de3b2
+technical_subject: "fix(reservations): isolate partial create drafts from prior context"
+technical_push: confirmed
+remote_ref: refs/heads/main
+technical_files:
+  - lib/handlers/messageHandler.ts
+  - test/unit/messageHandler.create_word_dates_no_year.spec.ts
+runtime_boxes_audit:
+  touched:
+    - runtime.messageHandler.bodyLLM.operationalCorridors.reservation.create
+    - runtime.messageHandler.bodyLLM.turnDecision
+  reviewed:
+    - runtime.messageHandler.bodyLLM.operationalCorridors.reservation.snapshot
+    - runtime.messageHandler.bodyLLM.operationalCorridors.reservation.modify
+    - runtime.messageHandler.persistenceReply
+  forbidden_touched: []
+  undeclared_touched: []
+  parity_tests:
+    status: present
+    details:
+      - Aislamiento de Create y continuidad del borrador.
+      - Regresión F2 y paridad de Modify, Cancel, Snapshot y cotización.
+  code_refs_status: needs_refresh
+  runtime_map_refresh_required: true
+  verdict: valid
+```
+
+Guardian acreditó 15596 líneas en `messageHandler.ts`, con 37 líneas netas añadidas en `bodyLLM`, y recalculó los rangos de `preLLM`, `bodyLLM`, `posLLM` y `handleIncomingMessage`. Las referencias internas quedan en `needs_refresh`.
