@@ -15,29 +15,31 @@ Su objetivo es consolidar la evidencia actual del runtime para que los niveles p
 
 ---
 
-## Refresh focal vigente — FIX-MULTICHANNEL-CREATE-CONTEXT-ISOLATION-A1-01
+## Refresh focal vigente — FIX-MULTICHANNEL-CREATE-CHECKOUT-CONTINUITY-F3-01
 
 ```yaml
-hito_id: FIX-MULTICHANNEL-CREATE-CONTEXT-ISOLATION-A1-01
-commit_base: 81bca3930e9cbaf4cd1baa67625115984e3a42f1
+hito_id: FIX-MULTICHANNEL-CREATE-CHECKOUT-CONTINUITY-F3-01
+commit_base: af84493f23432486291060f3171ea7de260b37be
 technical_push: confirmed
-previous_snapshot_commit: 1a0a34e3b766457e4859c1d541d3a0ca65607a40
-messageHandler_lines: 15596
-previous_messageHandler_lines: 15559
+previous_snapshot_commit: 81bca3930e9cbaf4cd1baa67625115984e3a42f1
+messageHandler_lines: 15620
+previous_messageHandler_lines: 15596
 scanned_file: lib/handlers/messageHandler.ts
 top_level_code_refs_status: fresh
 internal_code_refs_status: needs_refresh
 global_freshness_claim_allowed: false
 functions:
   preLLM: L6062-L6274
-  bodyLLM: L7548-L14663
-  posLLM: L15158-L15199
-  handleIncomingMessage: L15203-L15596
+  bodyLLM: L7548-L14687
+  posLLM: L15182-L15223
+  handleIncomingMessage: L15227-L15620
+focal_refs:
+  contextual_checkout_guard: L8364-L8388
 ```
 
-A1 añade 37 líneas netas en `bodyLLM`. Guardian recalculó los cuatro rangos de funciones indicados. Las referencias internas requieren recálculo antes de usarse sobre este commit.
+F3 añade 24 líneas netas en `bodyLLM`. Guardian acreditó los cuatro rangos de función y el rango focal del guard de checkout contextual. Las demás referencias internas requieren recálculo antes de usarse sobre este commit.
 
-Validación sintética auditada por Guardian con 1697 pruebas core aprobadas en 210 archivos, typecheck y git diff --check aprobados.
+Guardian recuperó el RED ordinario histórico de Email con Chrono activo y el control previo con Chrono desactivado. El GREEN sintético independiente se verificó sobre el diff auditado con ambas configuraciones de Chrono. Validación sintética auditada por Guardian con 1705 pruebas core aprobadas en 210 archivos, typecheck y `git diff --check` aprobados.
 
 ## Snapshot base histórico
 

@@ -37,45 +37,50 @@ Los `code_refs` pueden quedar desactualizados si cambia `messageHandler.ts`, por
 
 ---
 
-## Refresh focal vigente — FIX-MULTICHANNEL-CREATE-CONTEXT-ISOLATION-A1-01
+## Refresh focal vigente — FIX-MULTICHANNEL-CREATE-CHECKOUT-CONTINUITY-F3-01
 
 ```yaml
-hito_id: FIX-MULTICHANNEL-CREATE-CONTEXT-ISOLATION-A1-01
-commit_base: 81bca3930e9cbaf4cd1baa67625115984e3a42f1
+hito_id: FIX-MULTICHANNEL-CREATE-CHECKOUT-CONTINUITY-F3-01
+commit_base: af84493f23432486291060f3171ea7de260b37be
 technical_push: confirmed
-previous_snapshot_commit: 1a0a34e3b766457e4859c1d541d3a0ca65607a40
-messageHandler_lines: 15596
-previous_messageHandler_lines: 15559
+previous_snapshot_commit: 81bca3930e9cbaf4cd1baa67625115984e3a42f1
+messageHandler_lines: 15620
+previous_messageHandler_lines: 15596
 scanned_file: lib/handlers/messageHandler.ts
 top_level_code_refs_status: fresh
 internal_code_refs_status: needs_refresh
 global_freshness_claim_allowed: false
 functions:
   preLLM: L6062-L6274
-  bodyLLM: L7548-L14663
-  posLLM: L15158-L15199
-  handleIncomingMessage: L15203-L15596
+  bodyLLM: L7548-L14687
+  posLLM: L15182-L15223
+  handleIncomingMessage: L15227-L15620
+focal_refs:
+  contextual_checkout_guard: L8364-L8388
 runtime_boxes_audit:
   touched:
-    - runtime.messageHandler.bodyLLM.operationalCorridors.reservation.create
     - runtime.messageHandler.bodyLLM.turnDecision
+    - runtime.messageHandler.bodyLLM.operationalCorridors.reservation.create
   reviewed:
+    - runtime.messageHandler.persistenceReply
     - runtime.messageHandler.bodyLLM.operationalCorridors.reservation.snapshot
     - runtime.messageHandler.bodyLLM.operationalCorridors.reservation.modify
-    - runtime.messageHandler.persistenceReply
+    - runtime.messageHandler.bodyLLM.operationalCorridors.reservation.cancel
+    - runtime.messageHandler.bodyLLM.operationalCorridors.graphClassifierPolicy
+    - runtime.messageHandler.bodyLLM.operationalCorridors.fallbackLocal
   forbidden_touched: []
   undeclared_touched: []
   parity_tests:
     status: present
     details:
-      - Aislamiento de Create y continuidad del borrador.
-      - Regresión F2 y paridad de Modify, Cancel, Snapshot y cotización.
+      - F3 multicanal, Chrono activo e inactivo y fronteras de elegibilidad.
+      - Reparación temporal, F2, A1, cotización y confirmación.
   code_refs_status: needs_refresh
   runtime_map_refresh_required: true
   verdict: valid
 ```
 
-A1 añade 37 líneas netas en `bodyLLM`. Guardian recalculó los cuatro rangos de funciones indicados. Las referencias internas requieren recálculo antes de usarse sobre este commit.
+F3 añade 24 líneas netas en `bodyLLM`. Guardian acreditó los cuatro rangos de función y el rango focal del guard de checkout contextual. Las demás referencias internas requieren recálculo antes de usarse sobre este commit.
 
 ## Snapshot base histórico
 
@@ -344,7 +349,7 @@ boxes:
       - routing
     code_refs:
       - file: lib/handlers/messageHandler.ts
-        range: L1-L15596
+        range: L1-L15620
         confidence: high
     related_boxes:
       - runtime.messageHandler.preLLM
@@ -372,7 +377,7 @@ boxes:
       - runtime_boundary
     code_refs:
       - file: lib/handlers/messageHandler.ts
-        range: L15203-L15596
+        range: L15227-L15620
         confidence: high
     related_boxes:
       - runtime.messageHandler
@@ -437,7 +442,7 @@ boxes:
       - fallback
     code_refs:
       - file: lib/handlers/messageHandler.ts
-        range: L7548-L14663
+        range: L7548-L14687
         confidence: high
     related_boxes:
       - runtime.messageHandler.bodyLLM.turnDecision
@@ -1244,7 +1249,7 @@ boxes:
       - verdict
     code_refs:
       - file: lib/handlers/messageHandler.ts
-        range: L15158-L15199
+        range: L15182-L15223
         confidence: high
     related_boxes:
       - runtime.messageHandler.persistenceReply

@@ -19307,3 +19307,53 @@ runtime_boxes_audit:
 ```
 
 Guardian acreditó 15596 líneas en `messageHandler.ts`, con 37 líneas netas añadidas en `bodyLLM`, y recalculó los rangos de `preLLM`, `bodyLLM`, `posLLM` y `handleIncomingMessage`. Las referencias internas quedan en `needs_refresh`.
+
+---
+
+### FIX-MULTICHANNEL-CREATE-CHECKOUT-CONTINUITY-F3-01
+
+- Fecha del commit técnico: 2026-12-15.
+- Clasificación del cambio: `existing_repo_change`.
+- Clasificación documental: `hito_plus_evolucion` por el refresh físico del Runtime Map V1.
+- Canonicidad: `fortalece` la trazabilidad del checkout contextual mediante evidencia de paridad y referencias auditadas.
+- Estado documental: `DOCUMENTACION_PREPARADA`. El cierre requiere commit y push documentales por AH y verificación HDOC(CLOSE).
+
+Consume el checkout atribuido al turno cuando coincide con los slots fusionados de una continuación legítima de Create. Conserva el check-in y los demás slots del borrador activo para que el corredor existente valide, persista y cotice cuando corresponda.
+
+Guardian recuperó el RED ordinario histórico de Email con Chrono activo y el control previo con Chrono desactivado. El GREEN sintético independiente se verificó sobre el diff auditado con ambas configuraciones de Chrono.
+
+Validación sintética auditada por Guardian con 1705 pruebas core aprobadas en 210 archivos, typecheck y `git diff --check` aprobados. Las regresiones cubrieron Email mediante parser y limpieza, WhatsApp mediante webhook Twilio sintético y Web mediante el pipeline compartido. Pasaron F2, A1, los cuatro casos de reparación temporal y el guard de fixtures temporales.
+
+```yaml
+technical_commit: af84493f23432486291060f3171ea7de260b37be
+technical_parent: 4afb56cde1f666d7c79529f766296ddf2a513ac4
+technical_subject: "fix(reservations): preserve contextual checkout continuity"
+technical_push: confirmed
+remote_ref: refs/heads/main
+technical_files:
+  - lib/handlers/messageHandler.ts
+  - test/unit/messageHandler.create_word_dates_no_year.spec.ts
+runtime_boxes_audit:
+  touched:
+    - runtime.messageHandler.bodyLLM.turnDecision
+    - runtime.messageHandler.bodyLLM.operationalCorridors.reservation.create
+  reviewed:
+    - runtime.messageHandler.persistenceReply
+    - runtime.messageHandler.bodyLLM.operationalCorridors.reservation.snapshot
+    - runtime.messageHandler.bodyLLM.operationalCorridors.reservation.modify
+    - runtime.messageHandler.bodyLLM.operationalCorridors.reservation.cancel
+    - runtime.messageHandler.bodyLLM.operationalCorridors.graphClassifierPolicy
+    - runtime.messageHandler.bodyLLM.operationalCorridors.fallbackLocal
+  forbidden_touched: []
+  undeclared_touched: []
+  parity_tests:
+    status: present
+    details:
+      - F3 multicanal, Chrono activo e inactivo y fronteras de elegibilidad.
+      - Reparación temporal, F2, A1, cotización y confirmación.
+  code_refs_status: needs_refresh
+  runtime_map_refresh_required: true
+  verdict: valid
+```
+
+Guardian acreditó 15620 líneas en `messageHandler.ts`, con 24 líneas netas añadidas en `bodyLLM`. El refresh registra cuatro rangos de función y el guard de checkout contextual en `L8364-L8388`. Las demás referencias internas quedan en `needs_refresh`.
