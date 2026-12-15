@@ -1069,7 +1069,7 @@ describe("reproducción multicanal de reservas con fechas sin año explícito", 
     vi.unstubAllEnvs();
   });
 
-  async function submitEmail(content: string, conversationId: string, id: string) {
+  async function submitEmail(content: string, conversationId: string, id: string, quoted?: string) {
     const originalMessageId = `<${id}@example.test>`;
     const raw = [
       `From: Martín P. <${email}>`,
@@ -1080,6 +1080,7 @@ describe("reproducción multicanal de reservas con fechas sin año explícito", 
       "Content-Type: text/plain; charset=utf-8",
       "",
       content,
+      ...(quoted ? ["", "El mié, 25 nov 2026, Reservas escribió:", `> ${quoted}`] : []),
     ].join("\r\n");
     const message = await parseEmailToChannelMessage({ parsed: await simpleParser(raw), hotelId, raw });
     expect(message).toMatchObject({ sender: email, originalMessageId, channel: "email", hotelId });
@@ -1178,6 +1179,147 @@ describe("reproducción multicanal de reservas con fechas sin año explícito", 
       hotelId, name: expect.stringMatching(/^Martín P\.?$/), firstName: "Martín",
     });
     expectCreateQuote("Ana Perez", result.response, "Martín");
+  });
+
+  it.each(["1", "0"])("F3 Email atribuye el checkout y cotiza el mismo borrador (Chrono=%s)", async (chrono) => {
+    vi.stubEnv("USE_CHRONO_LAYER", chrono);
+    const conversationId = "repro-a2";
+    const content = "27 de diciembre";
+    const guestName = "Ana Perez";
+    const initialState = {
+      activeFlow: "reservation",
+      desiredAction: "create",
+      lastCategory: "reservation",
+      salesStage: "qualify",
+      conversationStage: "reservation_collecting",
+      reservationSlots: {
+        checkIn: dates.checkIn, roomType: slots.roomType, numGuests: slots.numGuests, guestName, locale: "es",
+      },
+    };
+    currentState = structuredClone(initialState);
+    guestRecord = { hotelId, guestId: email, name: "Martín P.", firstName: "Martín" };
+
+    const result = await submitEmail(content, conversationId, "f3-a2", "¿Podés confirmarme la fecha de check-out?");
+    const initialRead = await vi.mocked(getConvState).mock.results[0]?.value;
+    const mergedSlots = vi.mocked(console.log).mock.calls
+      .findLast(([label]) => label === "[DEBUG-numGuests] currSlots:")?.[1];
+    const currSlots = mergedSlots ? JSON.parse(String(mergedSlots)) : undefined;
+    const body = vi.mocked(debugLog).mock.calls
+      .findLast(([label]) => label === "[handleIncomingMessage] bodyLLM/body")?.[1];
+    const executions = {
+      create: confirmAndCreateMock.mock.calls.length,
+      modify: modifyReservationMock.mock.calls.length,
+      cancel: cancelReservationMock.mock.calls.length,
+    };
+    const handlerInput = vi.mocked(debugLog).mock.calls
+      .find(([label]) => label === "[FlujoCHKI][handleIncomingMessage] IN")?.[1]?.msg;
+
+    console.info("[F3 Email]", {
+      chrono,
+      query: handlerInput?.content,
+      initialState: initialRead,
+      currSlots,
+      nextSlots: body?.nextSlots,
+      category: body?.nextCategory,
+      bodyReply: body?.finalText,
+      reply: result.response,
+      availabilityCalls: runAvailabilityCheckMock.mock.calls.length,
+      persistedSlots: currentState?.reservationSlots,
+      proposal: currentState?.lastProposal ?? null,
+      salesStage: currentState?.salesStage,
+      phase: currentState?.activeReservationContext?.phase ?? null,
+      executions,
+    });
+
+    expectTurn("email", conversationId, content, email);
+    expect(initialRead).toEqual(initialState);
+    expect(guestRecord).toMatchObject({ guestId: email, name: "Martín P." });
+    expect(executions).toEqual({ create: 0, modify: 0, cancel: 0 });
+    expect.soft(currentState?.reservationSlots, "checkout y locale persistidos")
+      .toMatchObject({ ...slots, guestName, locale: "es" });
+    expect.soft(result.response, "continuación sin repreguntar por checkout")
+      .not.toMatch(/confirmarme (?:también )?la fecha de check-out/i);
+    const actor = result.response.startsWith("Martín, ") ? "Martín" : undefined;
+    expectCreateQuote(guestName, result.response, actor);
+  });
+
+  it.each([
+    { channel: "web", roomType: "triple" },
+    { channel: "whatsapp", roomType: "triple" },
+    { channel: "web", roomType: undefined },
+  ] as const)("F3 $channel consume el checkout de un borrador explícito (habitación=$roomType)", async ({ channel, roomType }) => {
+    const conversationId = `f3-${channel}`;
+    const sender = channel === "whatsapp" ? phone : "guest";
+    const content = "27 de diciembre";
+    const guestName = "Ana Perez";
+    currentState = {
+      activeFlow: "reservation", desiredAction: "create", lastCategory: "reservation",
+      salesStage: "qualify", conversationStage: "reservation_collecting",
+      activeReservationContext: { kind: "draft", phase: "collecting", updatedAt: date },
+      conversationFocus: { domain: "reservation", subFlow: "create", active: true },
+      reservationSlots: { checkIn: dates.checkIn, roomType, numGuests: slots.numGuests, guestName, locale: "es" },
+    };
+    reproStateScope = { hotelId, conversationId };
+    let reply: string;
+    if (channel === "whatsapp") {
+      twilioBinding.mockResolvedValue(conversationId);
+      expect(await submitWhatsApp(conversationId, content)).toMatchObject({ ok: true });
+      expect(sendTwilioReply).toHaveBeenCalledTimes(1);
+      reply = sendTwilioReply.mock.calls[0]![0].body;
+    } else {
+      const { handleChannelMessage } = await import("@/lib/pipeline/handleChannelMessage");
+      reply = (await handleChannelMessage({
+        query: content, hotelId, channel, conversationId, sourceMsgId: conversationId,
+        sender, guestId: sender, mode: "automatic", lang: "es",
+      })).response;
+    }
+
+    expectTurn(channel, conversationId, content, sender);
+    expect(confirmAndCreateMock).not.toHaveBeenCalled();
+    expect(modifyReservationMock).not.toHaveBeenCalled();
+    expect(cancelReservationMock).not.toHaveBeenCalled();
+    expect(reply).not.toMatch(/confirmarme (?:también )?la fecha de check-out/i);
+    expect(currentState?.reservationSlots).toMatchObject({ ...dates, guestName, numGuests: slots.numGuests, locale: "es" });
+    if (roomType) {
+      expectCreateQuote(guestName, reply);
+    } else {
+      expect(reply).toMatch(/tipo de habitaci[oó]n/i);
+      expect(runAvailabilityCheckMock).not.toHaveBeenCalled();
+      expect(currentState?.lastProposal).toBeFalsy();
+      expect(currentState?.activeReservationContext).toMatchObject({ kind: "draft", phase: "collecting" });
+    }
+  });
+
+  it.each([
+    { scenario: "fecha aislada sin borrador", content: "27 de diciembre", draft: false, priorCheckout: false },
+    { scenario: "checkout anterior al check-in", content: "24 de diciembre", draft: true, priorCheckout: false },
+    { scenario: "checkout ya registrado", content: "28 de diciembre", draft: true, priorCheckout: true },
+  ])("F3 conserva la frontera de elegibilidad · $scenario", async ({ content, draft, priorCheckout }) => {
+    const conversationId = "f3-boundary";
+    if (draft) {
+      currentState = {
+        activeFlow: "reservation", desiredAction: "create", lastCategory: "reservation",
+        salesStage: "qualify", conversationStage: "reservation_collecting",
+        activeReservationContext: { kind: "draft", phase: "collecting", updatedAt: date },
+        reservationSlots: {
+          ...slots, checkOut: priorCheckout ? dates.checkOut : undefined, guestName: "Ana Perez", locale: "es",
+        },
+      };
+    }
+    reproStateScope = { hotelId, conversationId };
+    const { handleChannelMessage } = await import("@/lib/pipeline/handleChannelMessage");
+    await handleChannelMessage({
+      query: content, hotelId, channel: "web", conversationId, sourceMsgId: conversationId,
+      sender: "guest", guestId: "guest", mode: "automatic", lang: "es",
+    });
+
+    expectTurn("web", conversationId, content, "guest");
+    expect(runAvailabilityCheckMock).not.toHaveBeenCalled();
+    expect(confirmAndCreateMock).not.toHaveBeenCalled();
+    expect(modifyReservationMock).not.toHaveBeenCalled();
+    expect(cancelReservationMock).not.toHaveBeenCalled();
+    expect(currentState?.lastProposal).toBeFalsy();
+    expect(currentState?.reservationSlots?.checkOut).toBe(priorCheckout ? dates.checkOut : undefined);
   });
 
   it.each([

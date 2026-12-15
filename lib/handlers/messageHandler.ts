@@ -8360,7 +8360,31 @@ async function bodyLLM(pre: PreLLMResult): Promise<any> {
       fastPathSubFlow === "create" &&
       explicitCreateIntentFast &&
       Boolean(explicitTurnSlotsFast.checkIn && explicitTurnSlotsFast.checkOut);
-    if (hasOneDateOnly && hasContext && !shouldDeferSingleDateFastPath && !hasExplicitCreateRangeFast) {
+    // A checkout attributed at ingress belongs to the existing Create corridor.
+    const hasContextualCreateCheckout =
+      hasOneDateOnly &&
+      fastPathSubFlow === "create" &&
+      !modifyContextActiveFast &&
+      !explicitCreateIntentFast &&
+      !availabilityInquiryPolicyFast &&
+      !pendingCreateProposalFast &&
+      explicitTurnSlotsFast.checkIn &&
+      !explicitTurnSlotsFast.checkOut &&
+      (draftContextFast
+        ? collectingCreateDraftFast
+        : pre.st?.conversationStage === "reservation_collecting" &&
+          getConversationFocus(pre.st)?.subFlow === "create") &&
+      pre.prevSlotsStrict.checkIn &&
+      !pre.prevSlotsStrict.checkOut &&
+      nextSlots.checkIn === pre.prevSlotsStrict.checkIn &&
+      nextSlots.checkOut &&
+      nextSlots.checkOut === attributeSingleWordDateToPendingCreateCheckout(
+        explicitTurnSlotsFast, userTxtFast, pre.prevSlotsStrict, pre.st, pre.prevCategory
+      ).checkOut;
+    if (
+      hasOneDateOnly && hasContext && !shouldDeferSingleDateFastPath &&
+      !hasExplicitCreateRangeFast && !hasContextualCreateCheckout
+    ) {
       if (singleFastISO && reservationContextualMissingSideFast) {
         const createSingleDateSideFast =
           fastPathSubFlow === "create" && explicitCheckOutFast
