@@ -10,7 +10,16 @@ No reemplaza el historial completo.
 
 recent_hitos_count: 10
 
-## 1. FIX-MULTICHANNEL-CREATE-CHECKOUT-CONTINUITY-F3-01
+## 1. CODEX-PROFILE-V2-CLI-0179-ACCREDITATION
+
+- Identificador: `CODEX-PROFILE-V2-CLI-0179-ACCREDITATION`.
+- Clasificación: `external_operational_change` / `operating_environment_cutover`.
+- Commit, hash y push técnicos: `not_applicable`.
+- Acreditación: `valid_with_observations`. Gate Guardian: `valid`.
+- Descripción breve: Adopción formal de Codex CLI `0.179.0` en WSL2 para los cinco perfiles definitivos de Profile V2. Se verificaron lectura, rechazos y continuidad de Guardian en `resume` y `/fork`. Los 11 turnos rechazados registraron cero llamadas a herramientas. Rollback: `available_not_executed`.
+- Evidencia y límites: [registro histórico](hito_mcp.md#codex-profile-v2-cli-0179-accreditation).
+
+## 2. FIX-MULTICHANNEL-CREATE-CHECKOUT-CONTINUITY-F3-01
 
 - Identificador: `FIX-MULTICHANNEL-CREATE-CHECKOUT-CONTINUITY-F3-01`
 - Nombre: `record F3 contextual checkout continuity`
@@ -19,7 +28,7 @@ recent_hitos_count: 10
 - Estado documental: `DOCUMENTACION_PREPARADA`. El cierre requiere commit y push documentales por AH y verificación HDOC(CLOSE).
 - Descripción breve: Consume el checkout atribuido al turno cuando coincide con los slots fusionados de una continuación legítima de Create. Conserva el check-in y los demás slots del borrador activo para que el corredor existente valide, persista y cotice cuando corresponda. Guardian recuperó el RED ordinario histórico de Email con Chrono activo y el control previo con Chrono desactivado. El GREEN sintético independiente se verificó sobre el diff auditado con ambas configuraciones de Chrono. Validación sintética auditada por Guardian con 1705 pruebas core aprobadas en 210 archivos, typecheck y `git diff --check` aprobados.
 
-## 2. FIX-MULTICHANNEL-CREATE-CONTEXT-ISOLATION-A1-01
+## 3. FIX-MULTICHANNEL-CREATE-CONTEXT-ISOLATION-A1-01
 
 - Identificador: `FIX-MULTICHANNEL-CREATE-CONTEXT-ISOLATION-A1-01`
 - Nombre: `record A1 create context isolation`
@@ -28,7 +37,7 @@ recent_hitos_count: 10
 - Estado documental: `DOCUMENTACION_PREPARADA`. El cierre requiere commit y push documentales por AH y verificación HDOC(CLOSE).
 - Descripción breve: Aísla un Create parcial nuevo de los slots previos y preserva la reserva material previa. Si el turno identifica el mismo borrador activo, conserva titular, habitación, huéspedes y check-in mientras solicita checkout. Validación sintética auditada por Guardian con 1697 pruebas core aprobadas en 210 archivos, typecheck y git diff --check aprobados. F3 sigue pendiente como intervención independiente.
 
-## 3. FIX-MULTICHANNEL-CREATE-DATE-PRESERVATION-F2-01
+## 4. FIX-MULTICHANNEL-CREATE-DATE-PRESERVATION-F2-01
 
 - Identificador: `FIX-MULTICHANNEL-CREATE-DATE-PRESERVATION-F2-01`
 - Nombre: `record F2 create date preservation`
@@ -37,7 +46,7 @@ recent_hitos_count: 10
 - Estado documental: `DOCUMENTACION_PREPARADA`. El cierre requiere commit, push y validación HDOC(CLOSE).
 - Descripción breve: Preserva el rango explícito de Create frente a una lectura temporal parcial. La regresión sintética verificó una cotización coherente y conservó la reserva previa. Guardian informó 1684 pruebas core aprobadas. F3 queda pendiente como hito independiente.
 
-## 4. DOC-AGPT-TASK-REPRIORITIZATION-01
+## 5. DOC-AGPT-TASK-REPRIORITIZATION-01
 
 - Identificador: `DOC-AGPT-TASK-REPRIORITIZATION-01`
 - Nombre: `record Demo stabilization reprioritization`
@@ -51,7 +60,7 @@ recent_hitos_count: 10
   corrige regresiones, autoriza implementacion o acredita readiness,
   despliegue Frozen, inicializacion Astra o aislamiento operacional.
 
-## 5. INFRA-DEMO-ASTRA-BASELINE-CONTRACT-01
+## 6. INFRA-DEMO-ASTRA-BASELINE-CONTRACT-01
 
 - Identificador: `INFRA-DEMO-ASTRA-BASELINE-CONTRACT-01`
 - Nombre: `record synthetic Astra baseline contract`
@@ -65,7 +74,7 @@ recent_hitos_count: 10
   API; no provisiona un keyspace real, no habilita apply, no acredita
   aislamiento Astra ni concede promocion, cutover o Demo Comercial congelada.
 
-## 6. INFRA-DEMO-CODE-ISOLATION-01
+## 7. INFRA-DEMO-CODE-ISOLATION-01
 
 - Identificador: `INFRA-DEMO-CODE-ISOLATION-01`
 - Nombre: `record Demo code isolation contract`
@@ -79,7 +88,7 @@ recent_hitos_count: 10
   acredita una imagen final, publicacion, promocion, cutover ni Demo Comercial
   congelada.
 
-## 7. DOC-AGPT-TASK-UPDATE-01
+## 8. DOC-AGPT-TASK-UPDATE-01
 
 - Identificador: `DOC-AGPT-TASK-UPDATE-01`
 - Nombre: `record AGPT task tracker update`
@@ -92,7 +101,7 @@ recent_hitos_count: 10
   `INFRA-DEMO-CODE-ISOLATION-01` sin autorizacion de implementacion e incorpora
   `OBS-EMAIL-HEARTBEAT-WITHOUT-LOCK` como observacion P2 pendiente y separada.
 
-## 8. DOC-AGPT-TASK-TRACKING-01
+## 9. DOC-AGPT-TASK-TRACKING-01
 
 - Identificador: `DOC-AGPT-TASK-TRACKING-01`
 - Nombre: `record AGPT operational task tracker`
@@ -105,7 +114,7 @@ recent_hitos_count: 10
   planificacion, evidencia operacional Email y backlog historico sin autorizar
   implementacion, Git write, configuracion externa ni despliegues.
 
-## 9. SEC-EMAIL-WORKER-SMTP-RECIPIENT-ALLOWLIST-01
+## 10. SEC-EMAIL-WORKER-SMTP-RECIPIENT-ALLOWLIST-01
 
 - Identificador: `SEC-EMAIL-WORKER-SMTP-RECIPIENT-ALLOWLIST-01`
 - Nombre: `enforce SMTP recipient allowlist`
@@ -117,16 +126,3 @@ recent_hitos_count: 10
   productivo de envío y falla de forma cerrada ante configuración inválida o
   destinatarios ambiguos; no acredita ejecución del Email Worker, conexiones
   o envíos SMTP reales ni configuración operacional de la allowlist.
-
-## 10. FIX-EMAIL-WORKER-SENDING-DISABLED-GATE-01
-
-- Identificador: `FIX-EMAIL-WORKER-SENDING-DISABLED-GATE-01`
-- Nombre: `enforce sending-disabled SMTP gate`
-- Commit tecnico: `6bbad30c63da015e96e73ac2c8ee3fc620ea0907`.
-- Push tecnico: confirmado sobre `origin/main`.
-- Estado documental: `DOCUMENTACION_PREPARADA`; cierre sujeto a commit, push y
-  validacion postcommit mediante HDOC(CLOSE).
-- Descripcion breve: Centraliza la única llamada productiva a `sendMail` bajo
-  `EMAIL_SENDING_ENABLED`, preserva el payload cuando está habilitado y evita
-  registrar como enviada una respuesta bloqueada; no acredita conexiones
-  reales, ejecución del Email Worker ni readiness operacional o comercial.

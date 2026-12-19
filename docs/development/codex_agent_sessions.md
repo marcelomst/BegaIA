@@ -13,6 +13,7 @@ AGENT_TARGET_GUARD_CUTOVER_RESULT: COMPLETED_STATIC_CUTOVER
 TECHNICAL_COMMIT: NOT_APPLICABLE
 RELATED_TECHNICAL_COMMIT: 39ee43ce6a8c241c1e7773e6c6842db4dd909f97
 CUTOVER_REFERENCE: 2026-09-28
+CLI_ACCREDITATION: CODEX-PROFILE-V2-CLI-0179-ACCREDITATION
 
 ## Propósito
 
@@ -23,7 +24,7 @@ del repositorio, en `~/.codex`, y no deben copiarse ni versionarse en BegaIA.
 ## Alcance soportado
 
 - WSL2.
-- Codex CLI `0.156.1`.
+- Codex CLI `0.179.0` con los cinco perfiles definitivos.
 - Profile V2.
 - Workspace `/home/marcelo/begasist`.
 
@@ -37,8 +38,7 @@ Superficies excluidas:
 
 - extensión Codex/OpenAI de VS Code;
 - Codex Windows native;
-- cualquier versión de Codex CLI distinta de `0.156.1` que no haya sido
-  validada mediante un hito posterior.
+- versiones de Codex CLI ajenas al perímetro vigente.
 
 La extensión Codex/OpenAI de VS Code no forma parte de este cutover ni de su
 perímetro soportado.
@@ -200,7 +200,7 @@ Al abrir una sesión, ejecutar:
 Verificar como información operativa complementaria:
 
 - perfil e identidad esperados;
-- Codex CLI `0.156.1`;
+- Codex CLI `0.179.0`;
 - workspace `/home/marcelo/begasist`;
 - sandbox y política de aprobación correspondientes al perfil;
 - instrucciones específicas del rol cargadas.
@@ -261,3 +261,14 @@ los perfiles externos en contenido versionado del repositorio.
 `OPS-CODEX-SESSION-LAUNCHER-01` incorporó el launcher versionado de VS Code
 para abrir esas cinco sesiones en paralelo. El launcher reutiliza los perfiles
 canónicos existentes y no crea otra fuente de configuración de agentes.
+
+El [registro de acreditación diferencial](../../hito_mcp.md#codex-profile-v2-cli-0179-accreditation)
+documenta la adopción de `0.179.0` para los cinco perfiles definitivos.
+`0.156.1` conserva su condición de baseline histórico del cutover. La prueba
+diferencial verificó cinco sesiones independientes sin acreditar los comandos
+exactos de lanzamiento. Los TOML externos siguen gobernando la configuración de
+cada perfil, incluidos modelo y esfuerzo de razonamiento.
+
+Para `0.179.0`, la disponibilidad de los perfiles piloto se verificó
+estáticamente. Su funcionamiento bajo esa versión queda fuera del perímetro
+acreditado.

@@ -19357,3 +19357,84 @@ runtime_boxes_audit:
 ```
 
 Guardian acreditó 15620 líneas en `messageHandler.ts`, con 24 líneas netas añadidas en `bodyLLM`. El refresh registra cuatro rangos de función y el guard de checkout contextual en `L8364-L8388`. Las demás referencias internas quedan en `needs_refresh`.
+
+
+---
+
+### CODEX-PROFILE-V2-CLI-0179-ACCREDITATION
+
+- Fecha de acreditación: 2026-12-19.
+- Clasificación del cambio: `external_operational_change`.
+- Tipo: `operating_environment_cutover`.
+- Clasificación documental: `hito_plus_evolucion`.
+- Canonicidad: `fortalece` al mantener el perímetro vigente en la guía canónica y la evidencia de transición en el historial.
+- Responsable externo: Marcelo (AH).
+- Documentación: [guía operativa de sesiones Codex](docs/development/codex_agent_sessions.md#alcance-soportado).
+
+AGPT autorizó la adopción formal de Codex CLI `0.179.0` en WSL2 para
+`asistente_tecnico`, `arquitecto_sistema`, `arquitecto_kb`, `repo_guardian`
+y `hdoc` en Profile V2, workspace `/home/marcelo/begasist`, condicionada al
+gate de Guardian, que resultó válido. AH había instalado la versión por
+iniciativa propia. La autorización cubre la adopción formal. La instalación y
+los perfiles residen fuera del repositorio.
+
+```yaml
+technical_commit: not_applicable
+commit_hash: not_applicable
+technical_push: not_applicable
+guardian_verdict: valid
+accreditation_verdict: valid_with_observations
+repository_integrity_result: valid
+repository_baseline_head: 161ad2394af33e13b5c9787e913b24ea961ebb68
+lab_c05_binary_diff_sha256: 6bbccc5bce350536ee0db0d6cb2877a3d796dc6bb7e9e05196d130e40e167204
+rollback_status: available_not_executed
+```
+
+**Antecedentes y evidencia**
+
+- El [cutover de Profile V2](#ops-codex-session-profiles-cutover-01) acreditó
+  `0.156.1` como baseline histórico. El
+  [contrato del receiver-side guard](#ops-codex-agent-target-guard-contract-01)
+  sigue vigente. Los metadatos registran `0.177.4` hasta el 17 de diciembre
+  y `0.179.0` desde el 18 de diciembre. Falta evidencia inmediatamente
+  anterior a la instalación, del mecanismo exacto y de autorización previa.
+- Los metadatos y eventos del 19 de diciembre acreditan cinco sesiones
+  independientes, con identidad, restricciones y lectura autorizada para
+  el target correcto. Se verificaron rechazos para los cinco perfiles con
+  target incorrecto y los casos de target ausente, desconocido, duplicado y
+  contradictorio. Los 11 turnos rechazados registraron cero llamadas a
+  herramientas. Una consulta no operativa se respondió sin envelope ni
+  herramientas.
+- Guardian conservó identidad, restricciones y permisos en `resume` y
+  `/fork` y repitió el guard con casos positivos y negativos. La invocación
+  de `resume` se apoya en la prueba supervisada por AGPT. Los registros
+  locales acreditan el parentesco del fork. Los comandos exactos de
+  lanzamiento de las cinco sesiones quedan sin acreditar.
+- Los registros del runtime muestran `on-request` y red restringida en los
+  cinco perfiles. Técnico y HDOC usaron `workspace-write`. Los arquitectos y
+  Guardian usaron `read-only`. La cobertura funcional de permisos se limitó
+  a lectura autorizada y ausencia de ejecución tras rechazo. La escritura
+  denegada y el escalamiento activo quedaron fuera de las pruebas.
+- Los cinco perfiles usaron `gpt-6.2-sol` con esfuerzo `low` tras ajustes
+  manuales informados por AH. Son valores observados. La configuración externa
+  conserva autoridad sobre modelo y esfuerzo.
+- Guardian verificó la coincidencia de HEAD local, `origin/main` y
+  `refs/heads/main` directo, con índice vacío y LAB-C05 intacto y fuera del
+  alcance de la adopción.
+
+**Rollback y alcance**
+
+Los cinco perfiles piloto quedaron disponibles y verificados estáticamente.
+Su acreditación dinámica y la ejecución de rollback quedaron fuera de esta
+prueba. El almacén inspeccionado contenía `0.177.4` y `0.179.0`. La
+recuperación de `0.156.1` es planificable desde los
+[artefactos oficiales](https://github.com/openai/codex/releases/expanded_assets/rust-v0.156.1),
+bajo autorización específica de AH, verificación del artefacto, preservación
+de `0.179.0`, respaldo y pruebas con sesiones nuevas en un entorno de datos
+aislado. Tras un eventual retorno, corresponde comprobar versión, ruta,
+apertura independiente, identidad, restricciones, permisos, guard positivo y
+negativo y baseline Git. Las pruebas de `resume` y `/fork` con sesiones nuevas
+preceden a cualquier evaluación de reutilización. La compatibilidad de los
+TOML, modelos y esfuerzos actuales con `0.156.1`, así como la reutilización de
+sesiones, índices y datos de `0.179.0`, quedan pendientes de validación.
+SIN–RDA conserva su gate independiente.
