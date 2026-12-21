@@ -73,6 +73,7 @@ import { intentConfidenceByRules, slotsConfidenceByRules } from "@/lib/audit/con
 import type { Interpretation, SlotMap } from "@/types/audit";
 import { extractSlotsFromText, extractGuests, isSafeGuestName, isMetalinguisticHolderCandidate, extractDateRangeFromText, localizeRoomType, pickNearbyPromptKey, looksNearbyPoints, wantsNearbyImages, looksLikeName, normalizeNameCase, maxGuestsFor, ddmmyyyyToISO, chronoExtractDateRange, buildReservationMissingQuestion, formatGuestCountLabel } from "@/lib/agents/helpers";
 import { debugLog } from "@/lib/utils/debugLog";
+import { startObservation, type TurnObservation } from "@/lib/experimental/sinRda/capture";
 import type { RichPayload } from "@/types/richPayload";
 import { retrievalBased } from "@/lib/agents/retrieval_based";
 import { getConversationalDisplayName } from "@/lib/utils/conversationalDisplayName";
@@ -998,7 +999,7 @@ function attributeSingleWordDateToPendingCreateCheckout(
 export let USE_PRELLM_POSLLM = true;
 export function setUsePrePosLLM(val: boolean) { USE_PRELLM_POSLLM = val; }
 // Inicializa contexto objetivo para bodyLLM directo (sin heurística)
-async function getObjectiveContext(msg: ChannelMessage, options?: { sendReply?: (reply: string) => Promise<void>; mode?: ChannelMode; skipPersistIncoming?: boolean; }) {
+async function getObjectiveContext(msg: ChannelMessage, options?: { sendReply?: (reply: string) => Promise<void>; mode?: ChannelMode; skipPersistIncoming?: boolean; }, observe?: (history: MessageDoc[] | null, state: unknown) => void) {
   const now = safeNowISO();
   msg.messageId ||= crypto.randomUUID();
   msg.role ||= "user";
@@ -1057,7 +1058,8 @@ async function getObjectiveContext(msg: ChannelMessage, options?: { sendReply?: 
     normalizeRuntimeLanguage(hotelConfig?.defaultLanguage) ||
     "es"
   ) as "es" | "en" | "pt";
-  const recent = await getRecentHistorySafe(msg.hotelId, msg.channel, conversationId, CONFIG.HISTORY_LIMIT);
+  const recent = await getRecentHistorySafe(msg.hotelId, msg.channel, conversationId, CONFIG.HISTORY_LIMIT,
+    observe && (history => observe(history, st)));
   const lcHistory = recent.map(toLC).filter(Boolean) as (HumanMessage | AIMessage)[];
   // --- Novedad: slots del turno actual (pre-LLM) → evitar re-preguntas
   const turnText = String(msg.content || "");
@@ -2346,7 +2348,7 @@ async function persistAvailabilityInquiry(
   pre: PreLLMResult,
   slots: ReservationSlotsStrict
 ): Promise<void> {
-  await updateConversationState(pre.msg.hotelId, pre.conversationId, {
+  const patch = {
     reservationSlots: {
       ...(pre.st?.reservationSlots || {}),
       ...slots,
@@ -2361,7 +2363,14 @@ async function persistAvailabilityInquiry(
     salesStage: "qualify",
     lastCategory: "availability_inquiry",
     updatedBy: "ai",
-  } as any);
+  };
+  labC05Log(pre, "state-request", "persistAvailabilityInquiry", () => ({ patch: labC05State(patch) }));
+  let result;
+  try {
+    result = await updateConversationState(pre.msg.hotelId, pre.conversationId, patch);
+  } finally {
+    labC05StateResult(pre, "persistAvailabilityInquiry", result);
+  }
 }
 
 function isCreateStateReadyForQuote(slots: ReservationSlotsStrict): boolean {
@@ -2585,7 +2594,7 @@ function buildPureCreateLateralFailsafeReply(
 }
 
 async function persistCreateDraft(pre: PreLLMResult, slots: ReservationSlotsStrict): Promise<void> {
-  await updateConversationState(pre.msg.hotelId, pre.conversationId, {
+  const patch = {
     reservationSlots: {
       ...(pre.st?.reservationSlots || {}),
       ...slots,
@@ -2602,11 +2611,18 @@ async function persistCreateDraft(pre: PreLLMResult, slots: ReservationSlotsStri
     salesStage: "qualify",
     lastCategory: "reservation",
     updatedBy: "ai",
-  } as any);
+  };
+  labC05Log(pre, "state-request", "persistCreateDraft", () => ({ patch: labC05State(patch) }));
+  let result;
+  try {
+    result = await updateConversationState(pre.msg.hotelId, pre.conversationId, patch);
+  } finally {
+    labC05StateResult(pre, "persistCreateDraft", result);
+  }
 }
 
 async function persistCreateDraftSnapshot(pre: PreLLMResult, slots: ReservationSlotsStrict): Promise<void> {
-  await updateConversationState(pre.msg.hotelId, pre.conversationId, {
+  const patch = {
     reservationSlots: {
       ...slots,
       locale: pre.lang,
@@ -2622,7 +2638,14 @@ async function persistCreateDraftSnapshot(pre: PreLLMResult, slots: ReservationS
     salesStage: "qualify",
     lastCategory: "reservation",
     updatedBy: "ai",
-  } as any);
+  };
+  labC05Log(pre, "state-request", "persistCreateDraftSnapshot", () => ({ patch: labC05State(patch) }));
+  let result;
+  try {
+    result = await updateConversationState(pre.msg.hotelId, pre.conversationId, patch);
+  } finally {
+    labC05StateResult(pre, "persistCreateDraftSnapshot", result);
+  }
 }
 
 function isModifyExecutionActive(pre: PreLLMResult): boolean {
@@ -4459,10 +4482,11 @@ async function getRecentHistorySafe(
   hotelId: string,
   channel: ChannelMessage["channel"],
   conversationId: string,
-  limit = CONFIG.HISTORY_LIMIT
+  limit = CONFIG.HISTORY_LIMIT,
+  observe?: (history: MessageDoc[] | null) => void,
 ): Promise<ChannelMessage[]> {
-  try { return await getRecentHistory(hotelId, channel, conversationId, limit); }
-  catch (err) { console.error("⚠️ getRecentHistory fallback [] por error:", err); return []; }
+  try { return await getRecentHistory(hotelId, channel, conversationId, limit, observe); }
+  catch (err) { console.error("⚠️ getRecentHistory fallback [] por error:", err); observe?.(null); return []; }
 }
 
 function toStrictSlots(slots?: DbReservationSlots | null): ReservationSlotsStrict {
@@ -4512,11 +4536,14 @@ async function getRecentHistory(
   hotelId: string,
   channel: ChannelMessage["channel"],
   conversationId: string,
-  limit = CONFIG.HISTORY_LIMIT
+  limit = CONFIG.HISTORY_LIMIT,
+  observe?: (history: MessageDoc[]) => void,
 ): Promise<ChannelMessage[]> {
   const arr: MessageDoc[] = await getMessagesByConversation({
     hotelId, conversationId, limit: Math.max(limit * 3, 24),
   });
+
+  observe?.(arr);
 
   const normalized: Array<ChannelMessage & { createdAt?: string }> = arr.map((d) => ({
     messageId: d.messageId,
@@ -6059,7 +6086,203 @@ type PreLLMResult = {
   options?: { sendReply?: (reply: string) => Promise<void>; mode?: ChannelMode; skipPersistIncoming?: boolean; };
 };
 
-async function preLLM(msg: ChannelMessage, options?: { sendReply?: (reply: string) => Promise<void>; mode?: ChannelMode; skipPersistIncoming?: boolean; }): Promise<PreLLMResult> {
+type LabC05Turn = {
+  bodyEntered: boolean;
+  decisionObserved: boolean;
+  lastResolution?: ReservationReferenceResolution;
+};
+
+const labC05Turns = new WeakMap<PreLLMResult, LabC05Turn>();
+const sinRdaTurns = new WeakMap<PreLLMResult, TurnObservation>();
+
+function labC05Selected(pre: PreLLMResult): boolean {
+  try {
+    const hotelId = process.env.LAB_C05_HOTEL_ID;
+    const conversationId = process.env.LAB_C05_CONVERSATION_ID;
+    return process.env.LAB_C05_CAPTURE === "1" &&
+      pre.msg.channel === "web" &&
+      Boolean(hotelId && hotelId === pre.msg.hotelId) &&
+      Boolean(conversationId && conversationId === pre.conversationId);
+  } catch {
+    return false;
+  }
+}
+
+function labC05Log(
+  pre: PreLLMResult,
+  event: string,
+  point: string,
+  buildFields: () => Record<string, unknown> | undefined,
+) {
+  const logToLab = labC05Turns.has(pre);
+  const observer = sinRdaTurns.get(pre);
+  const capture = observer?.accepts(event, point);
+  if (!logToLab && !capture) return;
+  let fields;
+  try {
+    fields = buildFields();
+  } catch {
+    if (capture) observer?.markPartial();
+    return;
+  }
+  if (!fields) return;
+  if (capture) observer?.record(event, point, fields);
+  if (!logToLab) return;
+  try {
+    debugLog(`[lab-c05][${event}]`, {
+      hotelId: pre.msg.hotelId,
+      conversationId: pre.conversationId,
+      incomingMessageId: pre.msg.messageId,
+      sourceMsgId: pre.msg.sourceMsgId,
+      channel: pre.msg.channel,
+      point,
+      ...fields,
+    });
+  } catch {
+    // Experimental logging is best-effort.
+  }
+}
+
+function labC05Slots(slots?: ReservationSlotsStrict | null) {
+  return slots == null ? slots : {
+    checkIn: slots.checkIn,
+    checkOut: slots.checkOut,
+    roomType: typeof slots.roomType === "string" ? slots.roomType.slice(0, 80) : undefined,
+    numGuests: slots.numGuests,
+    locale: slots.locale,
+    hasGuestName: Boolean(slots.guestName),
+  };
+}
+
+function labC05State(state: any) {
+  if (state == null) return state;
+  const { activeReservationContext, conversationFocus, selectedReservationTarget } = state;
+  return {
+    lastCategory: state.lastCategory,
+    activeFlow: state.activeFlow,
+    desiredAction: state.desiredAction,
+    salesStage: state.salesStage,
+    activeReservationContext: activeReservationContext == null ? activeReservationContext : {
+      kind: activeReservationContext.kind,
+      reservationId: activeReservationContext.reservationId,
+      phase: activeReservationContext.phase,
+    },
+    conversationFocus: conversationFocus == null ? conversationFocus : {
+      subFlow: conversationFocus.subFlow,
+      active: conversationFocus.active,
+    },
+    selectedReservationTarget: selectedReservationTarget == null ? selectedReservationTarget : {
+      kind: selectedReservationTarget.kind,
+      reservationId: selectedReservationTarget.reservationId,
+      source: selectedReservationTarget.source,
+    },
+    reservationSlots: labC05Slots(state.reservationSlots),
+    lastProposal: state.lastProposal == null ? state.lastProposal : "present",
+    pendingAvailabilityVerification: state.pendingAvailabilityVerification == null
+      ? state.pendingAvailabilityVerification : "present",
+    modifyState: state.modifyState == null ? state.modifyState : "present",
+  };
+}
+
+function labC05Decision(
+  pre: PreLLMResult,
+  point: string,
+  readDecision: () => [
+    purpose: string,
+    resolution?: ReservationReferenceResolution,
+    target?: { kind: string; reservationId?: string } | null,
+    missingField?: string | null,
+  ] | undefined,
+) {
+  const turn = labC05Turns.get(pre);
+  if (!turn && !sinRdaTurns.get(pre)?.accepts("decision", point)) return;
+  labC05Log(pre, "decision", point, () => {
+    const decision = readDecision();
+    if (!decision) return;
+    if (turn) turn.decisionObserved = true;
+    const [purpose, resolution, target, missingField] = decision;
+    const observedResolution = resolution ?? turn?.lastResolution;
+    return {
+      purpose,
+      missingField,
+      resolution: observedResolution?.status ?? "not_called",
+      resolutionSource: resolution ? "selected_branch" : observedResolution ? "earlier_branch" : undefined,
+      resolvedTarget: observedResolution?.status === "resolved"
+        ? { kind: observedResolution.target.kind, reservationId: observedResolution.target.reservationId } : undefined,
+      requestedOrdinal: observedResolution?.status === "out_of_range" ? observedResolution.requested : undefined,
+      availableCount: observedResolution?.status === "out_of_range" ? observedResolution.availableCount : undefined,
+      target: target ? { kind: target.kind, reservationId: target.reservationId } : null,
+    };
+  });
+}
+
+function labC05StateResult(pre: PreLLMResult, point: string, result?: {
+  accepted?: boolean;
+  idempotent?: boolean;
+  inserted?: boolean;
+  matchedCount?: number;
+  modifiedCount?: number;
+  upsertedId?: unknown;
+}) {
+  labC05Log(pre, "state-result", point, () => {
+    const outcome = result?.accepted === false ? "rejected"
+      : result?.idempotent ? "idempotent"
+      : result?.inserted || result?.upsertedId ? "inserted"
+      : result?.modifiedCount ? "modified"
+      : result?.accepted ? "accepted"
+      : result?.matchedCount ? "matched_without_modification"
+      : "uncertain";
+    return {
+      outcome,
+      accepted: result?.accepted,
+      idempotent: result?.idempotent,
+      inserted: result?.inserted,
+      matchedCount: result?.matchedCount,
+      modifiedCount: result?.modifiedCount,
+    };
+  });
+}
+
+function labC05DomainRequest(
+  pre: PreLLMResult, point: string, slots: ReservationSlotsStrict, checkIn: string, checkOut: string,
+  mode: "inquiry" | "proposal",
+) {
+  labC05Log(pre, "domain-request", point, () => ({
+    operation: "runAvailabilityCheck", mode, checkIn, checkOut, slots: labC05Slots(slots),
+  }));
+}
+
+function labC05DomainResult(pre: PreLLMResult, point: string, result?: AvailabilityCheckResult) {
+  labC05Log(pre, "domain-result", point, () => {
+    const publication = result?.proposalPersistence;
+    const matched = publication?.matched;
+    const modified = publication?.modified;
+    const error = publication?.error;
+    const outcome = error === true ? "failed"
+      : matched === true && modified === true ? "applied"
+      : matched === true && modified === false ? "matched_without_modification"
+      : matched === false && modified === false ? "not_matched"
+      : "uncertain";
+    return {
+      operation: "runAvailabilityCheck",
+      status: result?.status ?? "uncertain",
+      needsHandoff: result?.needsHandoff,
+      proposalMatched: matched,
+      proposalPersistence: {
+        outcome,
+        matched,
+        modified,
+        matchedCount: publication?.matchedCount,
+        modifiedCount: publication?.modifiedCount,
+        error,
+      },
+      toolCallAt: result?.proposalIdentity?.toolCallAt,
+      snapshot: labC05Slots(result?.snapshot as ReservationSlotsStrict | undefined),
+    };
+  });
+}
+
+async function preLLM(msg: ChannelMessage, options?: { sendReply?: (reply: string) => Promise<void>; mode?: ChannelMode; skipPersistIncoming?: boolean; }, observe?: (history: MessageDoc[] | null, state: unknown) => void): Promise<PreLLMResult> {
   const now = safeNowISO();
   debugLog("[FlujoCHKI][preLLM] IN", { msg, options });
   if (msg.content && /check.?in|check.?out|entrada|salida|ingreso/i.test(msg.content)) {
@@ -6112,7 +6335,8 @@ async function preLLM(msg: ChannelMessage, options?: { sendReply?: (reply: strin
     normalizeRuntimeLanguage(hotelConfig?.defaultLanguage) ||
     "es"
   ) as "es" | "en" | "pt";
-  const recent = await getRecentHistorySafe(msg.hotelId, msg.channel, conversationId, CONFIG.HISTORY_LIMIT);
+  const recent = await getRecentHistorySafe(msg.hotelId, msg.channel, conversationId, CONFIG.HISTORY_LIMIT,
+    observe && (history => observe(history, st)));
   const lcHistory = recent.map(toLC).filter(Boolean) as (HumanMessage | AIMessage)[];
 
   // --- Novedad: slots del turno actual (pre-LLM) → evitar re-preguntas
@@ -7159,21 +7383,27 @@ async function finalizeDeterministicCreateProposal(params: {
     prefixText,
     reservationHistory,
   } = params;
-  const availabilityResult = prefixText
-    ? await runAvailabilityCheck(
-        availabilityPre,
-        slots,
-        checkIn,
-        checkOut,
-        { textPrefix: prefixText, deterministicCreate: true, createDraftRevision }
-      )
-    : await runAvailabilityCheck(
-        availabilityPre,
-        slots,
-        checkIn,
-        checkOut,
-        { deterministicCreate: true, createDraftRevision }
-      );
+  labC05DomainRequest(pre, "deterministic_create", slots, checkIn, checkOut, "proposal");
+  let availabilityResult;
+  try {
+    availabilityResult = prefixText
+      ? await runAvailabilityCheck(
+          availabilityPre,
+          slots,
+          checkIn,
+          checkOut,
+          { textPrefix: prefixText, deterministicCreate: true, createDraftRevision }
+        )
+      : await runAvailabilityCheck(
+          availabilityPre,
+          slots,
+          checkIn,
+          checkOut,
+          { deterministicCreate: true, createDraftRevision }
+        );
+  } finally {
+    labC05DomainResult(pre, "deterministic_create", availabilityResult);
+  }
   const nextSlots = {
     ...mergeReservationSlots(pre.st?.reservationSlots, availabilityResult.nextSlots, slots),
     locale: pre.lang,
@@ -7546,6 +7776,8 @@ async function revokePendingCancellationAuthorization(pre: PreLLMResult): Promis
 
 // ===== Agent: Orchestrator/Planner (bodyLLM + agentGraph) =====
 async function bodyLLM(pre: PreLLMResult): Promise<any> {
+  const labTurn = labC05Turns.get(pre);
+  if (labTurn) labTurn.bodyEntered = true;
   debugLog("[bodyLLM] IN", { pre });
   const state = initBodyLLMState(pre);
   let finalText = state.finalText;
@@ -7913,6 +8145,7 @@ async function bodyLLM(pre: PreLLMResult): Promise<any> {
         checkOut: dr0.checkOut,
       });
       const resolution0 = resolveReservationReference(pre.st, userTxt0);
+      if (labTurn) labTurn.lastResolution = resolution0;
       const ordinalReservationTarget0 = resolveExplicitOrdinalReservationTarget(pre.st, userTxt0);
       const resolvedModifyTargetCandidate0 =
         resolution0.status === "resolved" && resolution0.target.kind === "reservation"
@@ -8002,6 +8235,7 @@ async function bodyLLM(pre: PreLLMResult): Promise<any> {
       }
       if (availabilityInquiryPolicy0) {
         const inquiryMissingField = getNextAvailabilityInquiryMissingField(fastPathSlots);
+        labC05Decision(pre, "initial_inquiry", () => [inquiryMissingField ? "collect" : "check_availability", resolution0, null, inquiryMissingField]);
         await persistAvailabilityInquiry(pre, fastPathSlots);
         if (inquiryMissingField) {
           emitRoutingDecision(pre.msg, {
@@ -8022,10 +8256,16 @@ async function bodyLLM(pre: PreLLMResult): Promise<any> {
             graphResult: null,
           };
         }
-        const availabilityResult = await runAvailabilityCheck(availabilityPre, fastPathSlots, dr0.checkIn, dr0.checkOut, {
-          mode: "inquiry",
-          persistConvState: false,
-        });
+        labC05DomainRequest(pre, "initial_inquiry", fastPathSlots, dr0.checkIn, dr0.checkOut, "inquiry");
+        let availabilityResult;
+        try {
+          availabilityResult = await runAvailabilityCheck(availabilityPre, fastPathSlots, dr0.checkIn, dr0.checkOut, {
+            mode: "inquiry",
+            persistConvState: false,
+          });
+        } finally {
+          labC05DomainResult(pre, "initial_inquiry", availabilityResult);
+        }
         finalText = applyConversationalProposalVocative(availabilityResult.finalText, pre.lang, availabilityPre.guest);
         if (!availabilityResult.needsHandoff) {
           finalText = `${finalText}\n\n${buildAvailabilityInquiryFollowup(pre.lang)}`.trim();
@@ -8053,6 +8293,7 @@ async function bodyLLM(pre: PreLLMResult): Promise<any> {
       if (fastPathSubFlow === "create") {
         const createDraftConsistency = validateCreateDraftConsistency(pre.lang, fastPathSlots);
         if (!createDraftConsistency.valid) {
+          labC05Decision(pre, "initial_create", () => ["correct_dates", resolution0, null]);
           await persistCreateDraftSnapshot(pre, createDraftConsistency.sanitizedSlots);
           return {
             finalText: createDraftConsistency.message,
@@ -8064,6 +8305,7 @@ async function bodyLLM(pre: PreLLMResult): Promise<any> {
         }
         const missingField = getNextCreateFlowMissingField(fastPathSlots);
         if (missingField) {
+          labC05Decision(pre, "initial_create", () => [missingField ? "collect" : "continue_create", resolution0, null, missingField]);
           await persistCreateDraft(pre, fastPathSlots);
           return {
             finalText: buildCreateFlowPrompt(pre.lang, missingField, pre.msg.channel, fastPathSlots),
@@ -8191,6 +8433,8 @@ async function bodyLLM(pre: PreLLMResult): Promise<any> {
         explicitTurnSlotsFast,
         { checkIn: currentTurnCheckInFast }
       ));
+      labC05Decision(pre, "partial_create_checkin", () => [draft.valid ? "collect" : "correct_dates",
+        undefined, null, draft.valid ? "checkOut" : undefined]);
       await persistCreateDraftSnapshot(pre, draft.sanitizedSlots);
       return {
         finalText: draft.valid ? buildAskMissingDate(pre.lang, "checkOut", "create") : draft.message,
@@ -8220,6 +8464,7 @@ async function bodyLLM(pre: PreLLMResult): Promise<any> {
         currentTurnReadyCreateFastSlots as ReservationSlotsStrict
       );
       if (!createDraftConsistency.valid) {
+        labC05Decision(pre, "current_turn_create", () => ["correct_dates", undefined, null]);
         await persistCreateDraftSnapshot(pre, createDraftConsistency.sanitizedSlots);
         return {
           finalText: createDraftConsistency.message,
@@ -8231,35 +8476,43 @@ async function bodyLLM(pre: PreLLMResult): Promise<any> {
       }
       const ciISO = createDraftConsistency.sanitizedSlots.checkIn;
       const coISO = createDraftConsistency.sanitizedSlots.checkOut;
+      labC05Decision(pre, "current_turn_create", () => ["initialize_create_draft"]);
       let draftInitialization;
       try {
+        const patch: Parameters<typeof initializeCreateDraftIfLatest>[3] = {
+          reservationSlots: {
+            ...(pre.st?.reservationSlots || {}),
+            ...createDraftConsistency.sanitizedSlots,
+            locale: pre.lang,
+          },
+          pendingAvailabilityVerification: null,
+          selectedReservationTarget: null,
+          modifyState: null,
+          conversationFocus: buildConversationFocus("create"),
+          activeReservationContext: buildDraftReservationContext("collecting"),
+          activeFlow: "reservation",
+          desiredAction: "create",
+          salesStage: "qualify",
+          lastCategory: "reservation",
+          updatedBy: "ai",
+        };
+        labC05Log(pre, "state-request", "initializeCreateDraftIfLatest", () => ({
+          patch: labC05State(patch),
+          revision: pre.createDraftRevision,
+        }));
         draftInitialization = await initializeCreateDraftIfLatest(
           pre.msg.hotelId,
           pre.conversationId,
           pre.createDraftRevision as CreateDraftRevision,
-          {
-            reservationSlots: {
-              ...(pre.st?.reservationSlots || {}),
-              ...createDraftConsistency.sanitizedSlots,
-              locale: pre.lang,
-            },
-            pendingAvailabilityVerification: null,
-            selectedReservationTarget: null,
-            modifyState: null,
-            conversationFocus: buildConversationFocus("create"),
-            activeReservationContext: buildDraftReservationContext("collecting"),
-            activeFlow: "reservation",
-            desiredAction: "create",
-            salesStage: "qualify",
-            lastCategory: "reservation",
-            updatedBy: "ai",
-          }
+          patch
         );
       } catch (error) {
         console.warn(
           "[createDraftRevision] initialization failed; skipping availability:",
           (error as any)?.message || error
         );
+      } finally {
+        labC05StateResult(pre, "initializeCreateDraftIfLatest", draftInitialization);
       }
       if (!draftInitialization?.accepted) {
         return {
@@ -8446,6 +8699,7 @@ async function bodyLLM(pre: PreLLMResult): Promise<any> {
             }
             delete sanitizedCreateSlots.checkOut;
             nextSlots = { ...sanitizedCreateSlots } as ReservationSlotsStrict;
+            labC05Decision(pre, "fast_create_checkout_guard", () => ["correct_dates"]);
             await persistCreateDraftSnapshot(pre, sanitizedCreateSlots);
             return {
               finalText: buildInvalidCreateCheckOutReply(pre.lang),
@@ -8459,6 +8713,7 @@ async function bodyLLM(pre: PreLLMResult): Promise<any> {
         nextSlots = { ...normalizedFastPathSlots } as ReservationSlotsStrict;
         if (availabilityInquiryPolicyFast) {
           const inquiryMissingField = getNextAvailabilityInquiryMissingField(normalizedFastPathSlots);
+          labC05Decision(pre, "fast_inquiry", () => [inquiryMissingField ? "collect" : "check_availability", undefined, null, inquiryMissingField]);
           await persistAvailabilityInquiry(pre, normalizedFastPathSlots);
           if (inquiryMissingField) {
             emitRoutingDecision(pre.msg, {
@@ -8480,10 +8735,16 @@ async function bodyLLM(pre: PreLLMResult): Promise<any> {
             };
           }
           if (ciISO && coISO) {
-            const availabilityResult = await runAvailabilityCheck(availabilityPre, fastPathSlots, ciISO, coISO, {
-              mode: "inquiry",
-              persistConvState: false,
-            });
+            labC05DomainRequest(pre, "fast_inquiry", fastPathSlots, ciISO, coISO, "inquiry");
+            let availabilityResult;
+            try {
+              availabilityResult = await runAvailabilityCheck(availabilityPre, fastPathSlots, ciISO, coISO, {
+                mode: "inquiry",
+                persistConvState: false,
+              });
+            } finally {
+              labC05DomainResult(pre, "fast_inquiry", availabilityResult);
+            }
             finalText = applyConversationalProposalVocative(availabilityResult.finalText, pre.lang, availabilityPre.guest);
             if (!availabilityResult.needsHandoff) {
               finalText = `${finalText}\n\n${buildAvailabilityInquiryFollowup(pre.lang)}`.trim();
@@ -8518,6 +8779,7 @@ async function bodyLLM(pre: PreLLMResult): Promise<any> {
             isCreateContextActive(pre);
           const createDraftConsistency = validateCreateDraftConsistency(pre.lang, normalizedFastPathSlots);
           if (!createDraftConsistency.valid) {
+            labC05Decision(pre, "fast_create", () => ["correct_dates", undefined, null]);
             await persistCreateDraftSnapshot(pre, createDraftConsistency.sanitizedSlots);
             return {
               finalText: createDraftConsistency.message,
@@ -8528,6 +8790,7 @@ async function bodyLLM(pre: PreLLMResult): Promise<any> {
             };
           }
           const missingField = getNextCreateFlowMissingField(normalizedFastPathSlots);
+          labC05Decision(pre, "fast_create", () => [missingField ? "collect" : "continue_create", undefined, null, missingField]);
           await persistCreateDraft(pre, normalizedFastPathSlots);
           if (missingField) {
             return {
@@ -8658,6 +8921,7 @@ async function bodyLLM(pre: PreLLMResult): Promise<any> {
           delete sanitizedCreateSlots.checkIn;
         }
         nextSlots = { ...sanitizedCreateSlots } as ReservationSlotsStrict;
+        labC05Decision(pre, "fast_create_past_checkin", () => ["correct_dates"]);
         await persistCreateDraftSnapshot(pre, sanitizedCreateSlots);
         finalText = buildPastReservationCheckInPrompt(pre.lang, drFast.checkIn);
         return {
@@ -8704,6 +8968,7 @@ async function bodyLLM(pre: PreLLMResult): Promise<any> {
             isCreateContextActive(pre);
           const createDraftConsistency = validateCreateDraftConsistency(pre.lang, fastPathSlots);
           if (!createDraftConsistency.valid) {
+            labC05Decision(pre, "fast_create_history_dates", () => ["correct_dates"]);
             await persistCreateDraftSnapshot(pre, createDraftConsistency.sanitizedSlots);
             return {
               finalText: createDraftConsistency.message,
@@ -8715,6 +8980,7 @@ async function bodyLLM(pre: PreLLMResult): Promise<any> {
           }
           const missingField = getNextCreateFlowMissingField(fastPathSlots);
           if (missingField) {
+            labC05Decision(pre, "fast_create_history_dates", () => ["collect", undefined, null, missingField]);
             await persistCreateDraft(pre, fastPathSlots);
             return {
               finalText: buildCreateFlowPrompt(pre.lang, missingField, pre.msg.channel, fastPathSlots),
@@ -8725,6 +8991,7 @@ async function bodyLLM(pre: PreLLMResult): Promise<any> {
             };
           }
           if (canAutoQuoteCreateFast) {
+            labC05Decision(pre, "fast_create_history_dates", () => ["check_availability"]);
             const readyCreateResult = await finalizeDeterministicCreateProposal({
               pre,
               availabilityPre,
@@ -8937,6 +9204,7 @@ async function bodyLLM(pre: PreLLMResult): Promise<any> {
     const hasAnaphoraReferenceFast = /\besa\b|\bla misma\b|\bel mismo\b/.test(normalizeReferenceText(userTxt));
     const explicitReservationCodeFast = parseReservationCode(userTxt) || extractReservationCodeLikeToken(userTxt);
     const resolutionFast = resolveReservationReference(pre.st, userTxt);
+    if (labTurn) labTurn.lastResolution = resolutionFast;
     const ordinalReservationTargetFast = resolveExplicitOrdinalReservationTarget(pre.st, userTxt);
     const actionableReservationCountFast = buildActionableReservationCandidates(pre.st).length;
     const hasExplicitModifyTargetFast = Boolean(explicitReservationCodeFast || ordinalReservationTargetFast);
@@ -8983,6 +9251,7 @@ async function bodyLLM(pre: PreLLMResult): Promise<any> {
       hasImmediateModifyPayloadFast ||
       (genericModify && (mentionsRoomFieldFast || mentionsGuestsFieldFast || isDateTopicFast));
     if (genericModify && (resolutionFast.status === "ambiguous" || resolutionFast.status === "out_of_range")) {
+      labC05Decision(pre, "fast_reference_guard", () => ["clarify_reservation_reference", resolutionFast, null]);
       finalText = buildReservationReferenceGuardReply(pre.lang, resolutionFast);
       return { finalText, nextCategory: "modify_reservation", nextSlots, needsSupervision, graphResult: null };
     }
@@ -9441,6 +9710,7 @@ async function bodyLLM(pre: PreLLMResult): Promise<any> {
   const normalizedReferenceUserText = normalizeReferenceText(userTxtRaw);
   // Reference resolution slice: decision-only boundary. No replies, persistence, or execution here.
   const resolution = resolveReservationReference(pre.st, userTxtRaw);
+  if (labTurn) labTurn.lastResolution = resolution;
   const explicitOrdinalReservationTarget = resolveExplicitOrdinalReservationTarget(pre.st, userTxtRaw);
   const persistedSelectedReservationTarget = resolveSelectedReservationTarget(pre.st);
   const hasAnaphoraReference = /\besa\b|\bla misma\b|\bel mismo\b/.test(normalizedReferenceUserText);
@@ -9887,6 +10157,7 @@ async function bodyLLM(pre: PreLLMResult): Promise<any> {
     !looksExplicitNewReservation
   ) {
     const confirmedSnapshot = await resolveConfirmedReservationFollowupSnapshot(pre, selectedOrActiveReservationTarget);
+    labC05Decision(pre, "availability_status_snapshot", () => ["answer_existing_reservation", resolution, confirmedSnapshot.reservationId ? { kind: "reservation", reservationId: confirmedSnapshot.reservationId } : null]);
     const snapshotLang = resolveReservationSnapshotLanguage(pre);
     finalText = buildReservationSnapshotAnswer(
       "full",
@@ -10100,6 +10371,8 @@ async function bodyLLM(pre: PreLLMResult): Promise<any> {
     (resolution.status === "ambiguous" || resolution.status === "out_of_range") &&
     (normalizedReservationIntent.kind === "modify" || normalizedReservationIntent.kind === "cancel")
   ) {
+    labC05Decision(pre, "general_modify_reference_guard", () =>
+      normalizedReservationIntent.kind === "modify" ? ["clarify_reservation_reference", resolution] : undefined);
     finalText = buildReservationReferenceGuardReply(pre.lang, resolution);
     nextCategory = normalizedReservationIntent.kind === "cancel" ? "cancel_reservation" : "modify_reservation";
     return { finalText, nextCategory, nextSlots, needsSupervision, graphResult };
@@ -10133,6 +10406,7 @@ async function bodyLLM(pre: PreLLMResult): Promise<any> {
     (resolution.status === "out_of_range" || (resolution.status === "ambiguous" && !hasConfirmedBookingContext)) &&
     !explicitOrdinalReservationTarget
   ) {
+    labC05Decision(pre, "snapshot_reference_guard", () => ["clarify_reservation_reference", resolution, null]);
     finalText = buildReservationReferenceGuardReply(pre.lang, resolution);
     nextCategory = "reservation_snapshot";
     return { finalText, nextCategory, nextSlots, needsSupervision, graphResult };
@@ -10188,6 +10462,7 @@ async function bodyLLM(pre: PreLLMResult): Promise<any> {
         : undefined);
     const target = targetId ? getReservationReferenceTargetById(pre.st, targetId) : null;
     if (targetId && target) {
+      labC05Decision(pre, "active_snapshot_followup", () => ["answer_existing_reservation", resolution, target]);
       const snapshotLang = resolveReservationSnapshotLanguage(pre);
       const snapshotRecord = await resolveCanonicalSameIdReadProjection(pre, targetId);
       const snapshotSlots = snapshotRecord
@@ -10292,6 +10567,7 @@ async function bodyLLM(pre: PreLLMResult): Promise<any> {
   }
   if (effectiveSnapshotQueryKind && resolvedSnapshotTarget) {
     const target = resolvedSnapshotTarget;
+    labC05Decision(pre, "resolved_snapshot", () => [effectiveSnapshotQueryKind, resolution, target]);
     const snapshotLang = resolveReservationSnapshotLanguage(pre);
     const snapshotRecord = await resolveCanonicalSameIdReadProjection(pre, target.reservationId);
     const snapshotSlots = snapshotRecord
@@ -11109,6 +11385,7 @@ async function bodyLLM(pre: PreLLMResult): Promise<any> {
   if (shouldHandleAvailabilityInquiry) {
     const inquiryMissingField = getNextAvailabilityInquiryMissingField(availabilityInquirySlots);
     if (inquiryMissingField) {
+      labC05Decision(pre, "general_inquiry", () => ["collect", resolution, null, inquiryMissingField]);
       await persistAvailabilityInquiry(pre, availabilityInquirySlots);
       nextCategory = "availability_inquiry";
       emitRoutingDecision(pre.msg, {
@@ -11135,13 +11412,21 @@ async function bodyLLM(pre: PreLLMResult): Promise<any> {
     if (inquiryCheckIn && inquiryCheckOut) {
       const inquiryDateCoherence = assessReservationDateCoherence(inquiryCheckIn, inquiryCheckOut);
       if (inquiryDateCoherence && !inquiryDateCoherence.ok) {
+        labC05Decision(pre, "general_inquiry", () => ["reject_dates", resolution, null]);
         finalText = buildInvalidReservationDatesReply(pre.lang, inquiryDateCoherence.reason);
         return { finalText, nextCategory: "availability_inquiry", nextSlots, needsSupervision, graphResult };
       }
-      const availabilityResult = await runAvailabilityCheck(availabilityPre, availabilityInquirySlots, inquiryCheckIn, inquiryCheckOut, {
-        mode: "inquiry",
-        persistConvState: false,
-      });
+      labC05Decision(pre, "general_inquiry", () => ["check_availability", resolution, null]);
+      labC05DomainRequest(pre, "general_inquiry", availabilityInquirySlots, inquiryCheckIn, inquiryCheckOut, "inquiry");
+      let availabilityResult;
+      try {
+        availabilityResult = await runAvailabilityCheck(availabilityPre, availabilityInquirySlots, inquiryCheckIn, inquiryCheckOut, {
+          mode: "inquiry",
+          persistConvState: false,
+        });
+      } finally {
+        labC05DomainResult(pre, "general_inquiry", availabilityResult);
+      }
       finalText = applyConversationalProposalVocative(availabilityResult.finalText, pre.lang, availabilityPre.guest);
       if (!availabilityResult.needsHandoff) {
         finalText = `${finalText}\n\n${buildAvailabilityInquiryFollowup(pre.lang)}`.trim();
@@ -11164,6 +11449,7 @@ async function bodyLLM(pre: PreLLMResult): Promise<any> {
     }
   }
   if (availabilityInquiryAmbiguousAdvance) {
+    labC05Decision(pre, "inquiry_ambiguous_advance", () => ["clarify_create_intent", resolution, null]);
     await persistAvailabilityInquiry(pre, availabilityInquirySlots);
     return {
       finalText: buildAvailabilityInquiryCreateClarification(pre.lang),
@@ -11218,6 +11504,7 @@ async function bodyLLM(pre: PreLLMResult): Promise<any> {
       ? validateCreateDraftConsistency(pre.lang, createDraftSlots)
       : ({ valid: true, sanitizedSlots: createDraftSlots } as CreateDraftConsistencyResult);
   if (!createDraftConsistency.valid) {
+    labC05Decision(pre, "general_create", () => ["correct_dates", resolution]);
     await persistCreateDraftSnapshot(pre, createDraftConsistency.sanitizedSlots);
     nextCategory = "reservation";
     return {
@@ -11546,6 +11833,7 @@ async function bodyLLM(pre: PreLLMResult): Promise<any> {
       createDraftConsistency.sanitizedSlots.roomType
     )
   ) {
+    labC05Decision(pre, "general_new_create", () => ["collect", resolution, null, nextCreateMissingField]);
     await persistCreateDraft(pre, createDraftConsistency.sanitizedSlots);
     nextCategory = "reservation";
     return {
@@ -11576,6 +11864,7 @@ async function bodyLLM(pre: PreLLMResult): Promise<any> {
     nextCreateMissingField &&
     turnHasNewCreateData
   ) {
+    labC05Decision(pre, "general_create_continuation", () => ["collect", resolution, null, nextCreateMissingField]);
     await persistCreateDraft(pre, createDraftConsistency.sanitizedSlots);
     nextCategory = "reservation";
     return {
@@ -11594,6 +11883,7 @@ async function bodyLLM(pre: PreLLMResult): Promise<any> {
     turnWantsCreateContinuation &&
     !verifyPendingActive
   ) {
+    labC05Decision(pre, "general_create_affirmative", () => ["collect", resolution, null, nextCreateMissingField]);
     await persistCreateDraft(pre, createDraftConsistency.sanitizedSlots);
     nextCategory = "reservation";
     return {
@@ -15260,6 +15550,7 @@ export async function handleIncomingMessage(
   const ORCH_ENABLED = process.env.USE_ORCHESTRATOR_AGENT === '1' || process.env.USE_ORCHESTRATOR_AGENT === 'true';
   const lockId = msg.conversationId || `${msg.hotelId}-${msg.channel}-${(msg.sender || msg.guestId || "guest")}`;
   // Aseguramos orden serial por conversación
+  let observer: TurnObservation | undefined;
   return runQueued(lockId, async () => {
     // Flag runtime: si USE_PRE_POS_PIPELINE=1 activamos preLLM+posLLM (a menos que onlyBodyLLM lo fuerce)
     // Por defecto (sin la env) conservamos comportamiento actual (skip = true)
@@ -15278,12 +15569,15 @@ export async function handleIncomingMessage(
       debugLog('[pipeline] Modo compacto (solo bodyLLM). Set USE_PRE_POS_PIPELINE=1 para activar fases.');
     }
     let pre: PreLLMResult;
+    const observe = options?.preLLMInput ? undefined : (history: MessageDoc[] | null, state: unknown) => {
+      observer = startObservation(msg, history, createDraftRevision.startedAt, () => labC05State(state));
+    };
     if (skipPrePos) {
       if (process.env.DEBUG_ROUTING === "1") {
         debugLog("[routing] before getObjectiveContext", { conversationId: msg.conversationId, content: msg.content });
       }
       // Inicializa contexto objetivo antes de bodyLLM
-      const ctx = await getObjectiveContext(msg, options);
+      const ctx = await getObjectiveContext(msg, options, observe);
       if (process.env.DEBUG_ROUTING === "1") {
         debugLog("[routing] after getObjectiveContext", { conversationId: msg.conversationId, lang: ctx.lang, prevCategory: ctx.prevCategory });
       }
@@ -15311,11 +15605,38 @@ export async function handleIncomingMessage(
       };
       debugLog("[handleIncomingMessage] preLLM/pre", pre);
     } else {
-      pre = await preLLM(msg, options);
+      pre = await preLLM(msg, options, observe);
       // Asegura que pre.options exista aunque preLLM no lo devuelva (retrocompatibilidad)
       if (!pre.options) pre.options = options ?? {};
     }
     pre = { ...pre, createDraftRevision };
+    if (observer) sinRdaTurns.set(pre, observer);
+    const labTurn = labC05Selected(pre) ? { bodyEntered: false, decisionObserved: false } : undefined;
+    if (labTurn) {
+      labC05Turns.set(pre, labTurn);
+      labC05Log(pre, "context", "prepared", () => ({
+        profile: { graph: GRAPH_ENABLED, orchestrator: ORCH_ENABLED, prePos: !skipPrePos },
+        prevCategory: pre.prevCategory,
+        lang: pre.lang,
+        currentSlots: labC05Slots(pre.currSlots),
+        previousSlots: labC05Slots(pre.prevSlotsStrict),
+        state: labC05State(pre.st),
+        priorReservationId: pre.st?.lastReservation?.reservationId,
+        playbookDraftSlots: labC05Slots(pre.stateForPlaybook?.draft),
+        playbookConfirmedCode: pre.stateForPlaybook?.confirmedBooking?.code,
+        storedRevision: pre.st?.createDraftRevision == null ? pre.st?.createDraftRevision : {
+          startedAt: pre.st.createDraftRevision.startedAt,
+          messageId: pre.st.createDraftRevision.messageId,
+        },
+        revision: pre.createDraftRevision,
+        history: pre.lcHistory.map(entry => ({
+          messageId: entry.id,
+          role: entry instanceof HumanMessage ? "user" : "assistant",
+          text: typeof entry.content === "string" ? entry.content.slice(0, 240) : undefined,
+          truncated: typeof entry.content === "string" && entry.content.length > 240,
+        })),
+      }));
+    }
     // --- bodyLLM OR grafo completo (Fase 3) ---
     let body: any;
     let auditFromGraph: { verdictInfo?: any; llmInterp?: any; needsSupervision?: boolean } | null = null;
@@ -15524,7 +15845,25 @@ export async function handleIncomingMessage(
     }
     debugLog("[handleIncomingMessage] aiMsg", aiMsg);
     (aiMsg as any).audit = verdictInfo ? { verdict: verdictInfo, llm: llmInterp } : undefined;
-    await saveChannelMessageToAstra(aiMsg);
+    let replyPersistence: Awaited<ReturnType<typeof saveChannelMessageToAstra>> | undefined;
+    try {
+      replyPersistence = await saveChannelMessageToAstra(aiMsg);
+    } finally {
+      if (labTurn || observer) {
+        labC05Log(pre, "reply", "persist_suggestion", () => ({
+          outgoingMessageId: aiMsg.messageId,
+          category: respCategory,
+          kind: "suggestion",
+          persistence: replyPersistence?.status ?? "uncertain",
+          emission: "not_attempted",
+          bodyEntered: labTurn?.bodyEntered,
+          focalDecisionObserved: labTurn?.decisionObserved,
+          coverage: labTurn?.decisionObserved ? "focal_decision_observed" : "partial",
+          coverageReason: !labTurn?.bodyEntered ? "body_bypassed"
+            : !labTurn?.decisionObserved ? "outside_focal_decisions" : undefined,
+        }));
+      }
+    }
     const preparedCancellation = asPendingCancellationAuthorization(
       (body as any)?.cancelAuthorizationActivation as PendingCancellation | undefined,
     );
@@ -15566,6 +15905,16 @@ export async function handleIncomingMessage(
       if (aiMsg.status === "sent") {
         debugLog("📤 [reply] via adapter?", !!pre.options?.sendReply, { len: suggestion.length });
         await emitReply(pre.conversationId, suggestion, pre.options?.sendReply, richPayload);
+        if (labTurn || observer) {
+          labC05Log(pre, "reply", "emit_web", () => ({
+            outgoingMessageId: aiMsg.messageId,
+            category: respCategory,
+            kind: "suggestion",
+            persistence: replyPersistence?.status ?? "uncertain",
+            emission: "returned",
+            transport: pre.options?.sendReply ? "adapter" : "sse",
+          }));
+        }
         debugLog("[handleIncomingMessage] emitReply sent", { conversationId: pre.conversationId, suggestion });
         if (durablePreparedCancellation) {
           try {
@@ -15586,8 +15935,27 @@ export async function handleIncomingMessage(
         debugLog("[handleIncomingMessage] emitReply pending", { conversationId: pre.conversationId, reason: verdictInfo?.reason });
         const pending = buildPendingNotice(pre.lang, verdictInfo);
         await emitReply(pre.conversationId, pending, pre.options?.sendReply);
+        if (labTurn || observer) {
+          labC05Log(pre, "reply", "emit_web", () => ({
+            outgoingMessageId: aiMsg.messageId,
+            category: respCategory,
+            kind: "pending_notice",
+            persistence: replyPersistence?.status ?? "uncertain",
+            emission: "returned",
+            transport: pre.options?.sendReply ? "adapter" : "sse",
+          }));
+        }
       }
     } catch (err) {
+      if (labTurn || observer) {
+        labC05Log(pre, "reply", "emit_web", () => ({
+          outgoingMessageId: aiMsg.messageId,
+          category: respCategory,
+          kind: aiMsg.status === "sent" ? "suggestion" : "pending_notice",
+          persistence: replyPersistence?.status ?? "uncertain",
+          emission: "failed",
+        }));
+      }
       debugLog("[handleIncomingMessage] sendReply error", err);
       console.error("❌ [messageHandler] sendReply error:", err);
       try {
@@ -15615,6 +15983,12 @@ export async function handleIncomingMessage(
           );
         }
       }
+    }
+  }).finally(() => {
+    try {
+      observer?.finish();
+    } catch {
+      // Observation is independent of the runtime result.
     }
   });
 }
