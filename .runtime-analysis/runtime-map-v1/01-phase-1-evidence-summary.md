@@ -15,7 +15,34 @@ Su objetivo es consolidar la evidencia actual del runtime para que los niveles p
 
 ---
 
-## Refresh focal vigente — EXP-BEGAIA-SIN-RDA-OBSERVATIONAL-PILOT-01
+## Refresh focal vigente — EXP-SIN-RDA-OBSERVATION-BOUNDARY-01
+
+```yaml
+hito_id: EXP-SIN-RDA-OBSERVATION-BOUNDARY-01
+commit_base: 086937b56556814a5bb54513fe89f209a5eac497
+technical_push: confirmed
+previous_snapshot_commit: f2293b1f816ba7a98e7d732bc6e20134ac53003f
+messageHandler_lines: 15998
+previous_messageHandler_lines: 15994
+scanned_file: lib/handlers/messageHandler.ts
+top_level_code_refs_status: fresh
+focal_code_refs_status: fresh
+internal_code_refs_status: needs_refresh
+global_freshness_claim_allowed: false
+functions:
+  preLLM: L6290-L6503
+  bodyLLM: L7783-L14979
+  posLLM: L15474-L15515
+  handleIncomingMessage: L15519-L15998
+```
+
+Guardian acreditó 164 pruebas en 11 suites, incluidas 29 focales, y 123 pruebas SIN V2 y RDA.
+El refresh cubre el contexto por turno, el escritor, la revocación Graph y la admisión offline.
+Los rangos internos fuera del refresh focal conservan el estado `needs_refresh`. [Referencias y auditoría](00-snapshot.md#refresh-focal-vigente--exp-sin-rda-observation-boundary-01).
+
+<a id="refresh-focal-vigente--exp-begaia-sin-rda-observational-pilot-01"></a>
+
+## Refresh focal histórico — EXP-BEGAIA-SIN-RDA-OBSERVATIONAL-PILOT-01
 
 ```yaml
 hito_id: EXP-BEGAIA-SIN-RDA-OBSERVATIONAL-PILOT-01

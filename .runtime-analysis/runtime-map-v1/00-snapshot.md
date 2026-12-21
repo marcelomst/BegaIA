@@ -2,7 +2,70 @@
 
 # Runtime Map V1 — Snapshot
 
-## Refresh focal vigente — EXP-BEGAIA-SIN-RDA-OBSERVATIONAL-PILOT-01
+## Refresh focal vigente — EXP-SIN-RDA-OBSERVATION-BOUNDARY-01
+
+```yaml
+hito_id: EXP-SIN-RDA-OBSERVATION-BOUNDARY-01
+commit_base: 086937b56556814a5bb54513fe89f209a5eac497
+technical_push: confirmed
+previous_snapshot_commit: f2293b1f816ba7a98e7d732bc6e20134ac53003f
+messageHandler_lines: 15998
+previous_messageHandler_lines: 15994
+scanned_file: lib/handlers/messageHandler.ts
+top_level_code_refs_status: fresh
+focal_code_refs_status: fresh
+internal_code_refs_status: needs_refresh
+global_freshness_claim_allowed: false
+functions:
+  preLLM: L6290-L6503
+  bodyLLM: L7783-L14979
+  posLLM: L15474-L15515
+  handleIncomingMessage: L15519-L15998
+focal_refs:
+  turn_open_and_queue: "lib/handlers/messageHandler.ts L15571-L15619, L15620-L15996 y L15997"
+  turn_close_and_context: "lib/experimental/sinRda/capture.ts L241-L256 y L286-L328"
+  generic_writer: "lib/db/convState.ts L1406-L1663, instrumentación L1610-L1661"
+  delegation: "lib/agents/stateUpdaterAgent.ts L5-L7"
+  focal_labels: "lib/handlers/messageHandler.ts L2372, L2620 y L2647"
+  receipt_classifier_and_hooks: "lib/experimental/sinRda/capture.ts L79-L92 y L344-L379"
+  cli_adapter: "scripts/semantic-normalization-spike/sin-rda/process.ts L19-L38, L61-L75 y L115-L193"
+  graph_timeout_exception: "lib/handlers/messageHandler.ts L4605-L4615"
+  graph_active_invoke_exception: "lib/handlers/messageHandler.ts L13784-L13796"
+  graph_child_scope: "lib/experimental/sinRda/capture.ts L331-L342"
+  protected_graph_helper: "lib/handlers/messageHandler.ts L7019-L7123"
+  protected_specialized_pair: "lib/handlers/messageHandler.ts L8504-L8520 y lib/db/convState.ts L1029"
+runtime_boxes_audit:
+  touched:
+    - runtime.messageHandler.handleIncomingMessage
+    - runtime.messageHandler.persistenceReply
+    - runtime.messageHandler.bodyLLM.operationalCorridors.reservation.create
+    - runtime.messageHandler.bodyLLM.operationalCorridors.availabilityInquiry
+    - runtime.messageHandler.bodyLLM.operationalCorridors.graphClassifierPolicy
+  reviewed:
+    - runtime.messageHandler.preLLM
+    - runtime.messageHandler.bodyLLM.turnDecision
+    - runtime.messageHandler.bodyLLM.operationalCorridors.fallbackLocal
+    - runtime.messageHandler.bodyLLM.operationalCorridors.reservation.modify
+    - runtime.messageHandler.bodyLLM.operationalCorridors.reservation.cancel
+    - runtime.messageHandler.bodyLLM.channelCopyCorridor
+  forbidden_touched: []
+  undeclared_touched: []
+  parity_tests:
+    status: present
+    details:
+      - Atribución concurrente y anidada, retornos invertidos y cierre ante excepción.
+      - Revocación Graph por retorno, rechazo y timeout, con fallback concurrente y paridad funcional.
+      - Recibos contradictorios, incompletos, faltantes o duplicados y retorno funcional intacto.
+  code_refs_status: needs_refresh
+  runtime_map_refresh_required: true
+  verdict: valid
+```
+
+Los rangos internos fuera del refresh focal conservan el estado `needs_refresh`.
+
+<a id="refresh-focal-vigente--exp-begaia-sin-rda-observational-pilot-01"></a>
+
+## Refresh focal histórico — EXP-BEGAIA-SIN-RDA-OBSERVATIONAL-PILOT-01
 
 ```yaml
 hito_id: EXP-BEGAIA-SIN-RDA-OBSERVATIONAL-PILOT-01

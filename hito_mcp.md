@@ -19470,3 +19470,30 @@ El [refresh focal del Runtime Map V1](.runtime-analysis/runtime-map-v1/00-snapsh
 registra la auditoría de cajas y los rangos físicos acreditados. La validación
 operacional requiere una conversación Web autorizada, confirmación del
 recorrido efectivo y autorización de datos y presupuesto.
+
+---
+
+### EXP-SIN-RDA-OBSERVATION-BOUNDARY-01
+
+- Clasificación del cambio: `existing_repo_change`. Clasificación documental: `hito_plus_evolucion`.
+- Commit técnico: `086937b56556814a5bb54513fe89f209a5eac497` (`feat(sin-rda): observe turn-scoped conversation state writes`). Push confirmado en `origin/main` (`refs/heads/main`).
+- Gate Guardian: `valid`. Canonicidad: `mantiene`. `conv_state` conserva la autoridad del contexto conversacional y la reserva operativa conserva la autoridad de dominio.
+
+La captura experimental privada observa por turno las cinco facetas autorizadas de
+`upsertConvState`, correlaciona escrituras por solicitud y coexiste con las sondas
+focales. El alcance hijo de Graph se revoca al terminar la espera, incluido rechazo
+o timeout. El CLI admite recibos de forma conservadora y conserva
+`operationalAuthorization: false`. Un recibo acredita aplicación a nivel de
+documento. El estado anterior inmediato, el posterior por faceta y el objetivo
+operacional transversal permanecen desconocidos.
+
+FIX01 clasifica un recibo `inserted` con `matchedCount: 2`, `modifiedCount: 2` y
+`upsertedCount: 1` como `uncertain`, con aplicación `unknown`. El artefacto
+conserva el foco inactivo y el candidato RDA omite su atestación con el contrato
+vigente.
+
+Guardian acreditó 164 pruebas en 11 suites, incluidas 29 focales, 123 pruebas
+SIN V2 y RDA, TypeScript y `git diff --check`. El
+[refresh focal del Runtime Map V1](.runtime-analysis/runtime-map-v1/00-snapshot.md#refresh-focal-vigente--exp-sin-rda-observation-boundary-01)
+registra la auditoría de cajas, los cuatro rangos de función y las referencias
+focales acreditadas.

@@ -10,7 +10,15 @@ No reemplaza el historial completo.
 
 recent_hitos_count: 10
 
-## 1. EXP-BEGAIA-SIN-RDA-OBSERVATIONAL-PILOT-01
+## 1. EXP-SIN-RDA-OBSERVATION-BOUNDARY-01
+
+- Clasificación: `existing_repo_change` / `hito_plus_evolucion`.
+- Commit técnico: `086937b56556814a5bb54513fe89f209a5eac497`. Push técnico confirmado en `origin/main`.
+- Descripción breve: Observación por turno de cinco facetas de `upsertConvState`, correlación por solicitud, revocación del alcance Graph y admisión conservadora en el CLI. FIX01 clasifica el recibo contradictorio como `uncertain`, con aplicación `unknown`.
+- Validación: 164 pruebas en 11 suites, incluidas 29 focales, 123 pruebas SIN V2 y RDA, TypeScript y `git diff --check`.
+- Evidencia y límites: [registro histórico](hito_mcp.md#exp-sin-rda-observation-boundary-01).
+
+## 2. EXP-BEGAIA-SIN-RDA-OBSERVATIONAL-PILOT-01
 
 - Clasificación: `existing_repo_change` / `hito_plus_evolucion`.
 - Commit técnico: `f2293b1f816ba7a98e7d732bc6e20134ac53003f`. Push técnico confirmado en `origin/main`.
@@ -18,7 +26,7 @@ recent_hitos_count: 10
 - Validación: 75 pruebas focales y paridad offline acreditadas. Activación operacional pendiente de autorización independiente.
 - Evidencia y límites: [registro histórico](hito_mcp.md#exp-begaia-sin-rda-observational-pilot-01).
 
-## 2. CODEX-PROFILE-V2-CLI-0179-ACCREDITATION
+## 3. CODEX-PROFILE-V2-CLI-0179-ACCREDITATION
 
 - Identificador: `CODEX-PROFILE-V2-CLI-0179-ACCREDITATION`.
 - Clasificación: `external_operational_change` / `operating_environment_cutover`.
@@ -27,7 +35,7 @@ recent_hitos_count: 10
 - Descripción breve: Adopción formal de Codex CLI `0.179.0` en WSL2 para los cinco perfiles definitivos de Profile V2. Se verificaron lectura, rechazos y continuidad de Guardian en `resume` y `/fork`. Los 11 turnos rechazados registraron cero llamadas a herramientas. Rollback: `available_not_executed`.
 - Evidencia y límites: [registro histórico](hito_mcp.md#codex-profile-v2-cli-0179-accreditation).
 
-## 3. FIX-MULTICHANNEL-CREATE-CHECKOUT-CONTINUITY-F3-01
+## 4. FIX-MULTICHANNEL-CREATE-CHECKOUT-CONTINUITY-F3-01
 
 - Identificador: `FIX-MULTICHANNEL-CREATE-CHECKOUT-CONTINUITY-F3-01`
 - Nombre: `record F3 contextual checkout continuity`
@@ -36,7 +44,7 @@ recent_hitos_count: 10
 - Estado documental: `DOCUMENTACION_PREPARADA`. El cierre requiere commit y push documentales por AH y verificación HDOC(CLOSE).
 - Descripción breve: Consume el checkout atribuido al turno cuando coincide con los slots fusionados de una continuación legítima de Create. Conserva el check-in y los demás slots del borrador activo para que el corredor existente valide, persista y cotice cuando corresponda. Guardian recuperó el RED ordinario histórico de Email con Chrono activo y el control previo con Chrono desactivado. El GREEN sintético independiente se verificó sobre el diff auditado con ambas configuraciones de Chrono. Validación sintética auditada por Guardian con 1705 pruebas core aprobadas en 210 archivos, typecheck y `git diff --check` aprobados.
 
-## 4. FIX-MULTICHANNEL-CREATE-CONTEXT-ISOLATION-A1-01
+## 5. FIX-MULTICHANNEL-CREATE-CONTEXT-ISOLATION-A1-01
 
 - Identificador: `FIX-MULTICHANNEL-CREATE-CONTEXT-ISOLATION-A1-01`
 - Nombre: `record A1 create context isolation`
@@ -45,7 +53,7 @@ recent_hitos_count: 10
 - Estado documental: `DOCUMENTACION_PREPARADA`. El cierre requiere commit y push documentales por AH y verificación HDOC(CLOSE).
 - Descripción breve: Aísla un Create parcial nuevo de los slots previos y preserva la reserva material previa. Si el turno identifica el mismo borrador activo, conserva titular, habitación, huéspedes y check-in mientras solicita checkout. Validación sintética auditada por Guardian con 1697 pruebas core aprobadas en 210 archivos, typecheck y git diff --check aprobados. F3 sigue pendiente como intervención independiente.
 
-## 5. FIX-MULTICHANNEL-CREATE-DATE-PRESERVATION-F2-01
+## 6. FIX-MULTICHANNEL-CREATE-DATE-PRESERVATION-F2-01
 
 - Identificador: `FIX-MULTICHANNEL-CREATE-DATE-PRESERVATION-F2-01`
 - Nombre: `record F2 create date preservation`
@@ -54,7 +62,7 @@ recent_hitos_count: 10
 - Estado documental: `DOCUMENTACION_PREPARADA`. El cierre requiere commit, push y validación HDOC(CLOSE).
 - Descripción breve: Preserva el rango explícito de Create frente a una lectura temporal parcial. La regresión sintética verificó una cotización coherente y conservó la reserva previa. Guardian informó 1684 pruebas core aprobadas. F3 queda pendiente como hito independiente.
 
-## 6. DOC-AGPT-TASK-REPRIORITIZATION-01
+## 7. DOC-AGPT-TASK-REPRIORITIZATION-01
 
 - Identificador: `DOC-AGPT-TASK-REPRIORITIZATION-01`
 - Nombre: `record Demo stabilization reprioritization`
@@ -68,7 +76,7 @@ recent_hitos_count: 10
   corrige regresiones, autoriza implementacion o acredita readiness,
   despliegue Frozen, inicializacion Astra o aislamiento operacional.
 
-## 7. INFRA-DEMO-ASTRA-BASELINE-CONTRACT-01
+## 8. INFRA-DEMO-ASTRA-BASELINE-CONTRACT-01
 
 - Identificador: `INFRA-DEMO-ASTRA-BASELINE-CONTRACT-01`
 - Nombre: `record synthetic Astra baseline contract`
@@ -82,7 +90,7 @@ recent_hitos_count: 10
   API; no provisiona un keyspace real, no habilita apply, no acredita
   aislamiento Astra ni concede promocion, cutover o Demo Comercial congelada.
 
-## 8. INFRA-DEMO-CODE-ISOLATION-01
+## 9. INFRA-DEMO-CODE-ISOLATION-01
 
 - Identificador: `INFRA-DEMO-CODE-ISOLATION-01`
 - Nombre: `record Demo code isolation contract`
@@ -96,7 +104,7 @@ recent_hitos_count: 10
   acredita una imagen final, publicacion, promocion, cutover ni Demo Comercial
   congelada.
 
-## 9. DOC-AGPT-TASK-UPDATE-01
+## 10. DOC-AGPT-TASK-UPDATE-01
 
 - Identificador: `DOC-AGPT-TASK-UPDATE-01`
 - Nombre: `record AGPT task tracker update`
@@ -108,16 +116,3 @@ recent_hitos_count: 10
   `ENV-01` como analisis completado sin aislamiento implementado, mantiene
   `INFRA-DEMO-CODE-ISOLATION-01` sin autorizacion de implementacion e incorpora
   `OBS-EMAIL-HEARTBEAT-WITHOUT-LOCK` como observacion P2 pendiente y separada.
-
-## 10. DOC-AGPT-TASK-TRACKING-01
-
-- Identificador: `DOC-AGPT-TASK-TRACKING-01`
-- Nombre: `record AGPT operational task tracker`
-- Commit tecnico: `b2695259c95ee473a3322f8c49a4f9828297c70d`.
-- Push tecnico: confirmado sobre `origin/main`.
-- Estado documental: `DOCUMENTACION_PREPARADA`; cierre sujeto a commit, push y
-  validacion postcommit mediante HDOC(CLOSE).
-- Descripcion breve: Incorpora `docs/development/TASK.md` como tracker
-  operativo auxiliar subordinado al System Operating Model, separando
-  planificacion, evidencia operacional Email y backlog historico sin autorizar
-  implementacion, Git write, configuracion externa ni despliegues.
