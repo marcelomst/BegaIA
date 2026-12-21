@@ -37,7 +37,38 @@ Los `code_refs` pueden quedar desactualizados si cambia `messageHandler.ts`, por
 
 ---
 
-## Refresh focal vigente — FIX-MULTICHANNEL-CREATE-CHECKOUT-CONTINUITY-F3-01
+## Refresh focal vigente — EXP-BEGAIA-SIN-RDA-OBSERVATIONAL-PILOT-01
+
+```yaml
+hito_id: EXP-BEGAIA-SIN-RDA-OBSERVATIONAL-PILOT-01
+commit_base: f2293b1f816ba7a98e7d732bc6e20134ac53003f
+technical_push: confirmed
+previous_snapshot_commit: af84493f23432486291060f3171ea7de260b37be
+messageHandler_lines: 15994
+previous_messageHandler_lines: 15620
+scanned_file: lib/handlers/messageHandler.ts
+top_level_code_refs_status: fresh
+focal_code_refs_status: fresh
+internal_code_refs_status: needs_refresh
+global_freshness_claim_allowed: false
+functions:
+  preLLM: L6285-L6498
+  bodyLLM: L7778-L14977
+  posLLM: L15472-L15513
+  handleIncomingMessage: L15517-L15994
+focal_refs:
+  getObjectiveContext: L1002-L1088
+  getRecentHistorySafe: L4481-L4490
+  getRecentHistory: L4535-L4569
+  labC05Log: L6111-L6144
+  labC05Decision: L6187-L6217
+```
+
+Guardian acreditó los cuatro rangos de función y las cinco referencias focales
+sobre el commit técnico publicado. Las demás referencias internas del handler
+requieren recálculo y conservan el estado `needs_refresh`.
+
+## Refresh focal histórico — FIX-MULTICHANNEL-CREATE-CHECKOUT-CONTINUITY-F3-01
 
 ```yaml
 hito_id: FIX-MULTICHANNEL-CREATE-CHECKOUT-CONTINUITY-F3-01
@@ -349,7 +380,7 @@ boxes:
       - routing
     code_refs:
       - file: lib/handlers/messageHandler.ts
-        range: L1-L15620
+        range: L1-L15994
         confidence: high
     related_boxes:
       - runtime.messageHandler.preLLM
@@ -377,7 +408,7 @@ boxes:
       - runtime_boundary
     code_refs:
       - file: lib/handlers/messageHandler.ts
-        range: L15227-L15620
+        range: L15517-L15994
         confidence: high
     related_boxes:
       - runtime.messageHandler
@@ -407,7 +438,7 @@ boxes:
       - pre_runtime
     code_refs:
       - file: lib/handlers/messageHandler.ts
-        range: L6062-L6274
+        range: L6285-L6498
         confidence: high
     related_boxes:
       - runtime.messageHandler.bodyLLM
@@ -442,7 +473,7 @@ boxes:
       - fallback
     code_refs:
       - file: lib/handlers/messageHandler.ts
-        range: L7548-L14687
+        range: L7778-L14977
         confidence: high
     related_boxes:
       - runtime.messageHandler.bodyLLM.turnDecision
@@ -1249,7 +1280,7 @@ boxes:
       - verdict
     code_refs:
       - file: lib/handlers/messageHandler.ts
-        range: L15182-L15223
+        range: L15472-L15513
         confidence: high
     related_boxes:
       - runtime.messageHandler.persistenceReply

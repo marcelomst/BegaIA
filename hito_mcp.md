@@ -19438,3 +19438,35 @@ preceden a cualquier evaluación de reutilización. La compatibilidad de los
 TOML, modelos y esfuerzos actuales con `0.156.1`, así como la reutilización de
 sesiones, índices y datos de `0.179.0`, quedan pendientes de validación.
 SIN–RDA conserva su gate independiente.
+
+---
+
+### EXP-BEGAIA-SIN-RDA-OBSERVATIONAL-PILOT-01
+
+- Clasificación del cambio: `existing_repo_change`. Clasificación documental: `hito_plus_evolucion`.
+- Commit técnico: `f2293b1f816ba7a98e7d732bc6e20134ac53003f` (`feat(runtime): add observational SIN–RDA pilot`).
+- Push técnico: confirmado en `origin/main`. Guardian verificó coincidencia de HEAD local, referencia de seguimiento y referencia remota directa.
+- Canonicidad: mantiene. Las decisiones, la persistencia funcional y las respuestas al huésped conservan su autoridad en el runtime canónico.
+
+LAB-C05 aporta instrumentación focal, incluidas las sondas heredadas de Modify
+y snapshots. El piloto SIN–RDA observa decisiones Web de Create y
+disponibilidad. La captura está apagada por defecto y requiere activación
+explícita. El procesamiento manual evalúa evidencia privada y acotada fuera
+de la respuesta al huésped y conserva el contrato SIN V2.
+
+FIX01 distingue historial indisponible de historial vacío. Si falla la
+lectura, mantiene el fallback funcional y la evidencia operacional parcial,
+y bloquea la exportación y la admisión de originales SIN de ese turno.
+
+Guardian acreditó 75 pruebas en cinco suites focales, TypeScript sin emisión,
+`git diff --check` y paridad offline de routing, decisiones, argumentos,
+escrituras, persistencia y entrega Web. También verificó las cuatro
+combinaciones de activación, el aislamiento de destinos y la coincidencia
+byte a byte de los 13 archivos técnicos con el patch aprobado. Una
+terminación abrupta puede dejar un lock privado que requiera intervención
+del operador.
+
+El [refresh focal del Runtime Map V1](.runtime-analysis/runtime-map-v1/00-snapshot.md#refresh-focal-vigente--exp-begaia-sin-rda-observational-pilot-01)
+registra la auditoría de cajas y los rangos físicos acreditados. La validación
+operacional requiere una conversación Web autorizada, confirmación del
+recorrido efectivo y autorización de datos y presupuesto.
