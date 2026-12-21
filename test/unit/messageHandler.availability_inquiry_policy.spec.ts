@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -5,7 +6,8 @@ import { debugLog } from "@/lib/utils/debugLog";
 import { askAvailability } from "@/lib/agents/reservations";
 import { updateConversationState } from "@/lib/agents/stateUpdaterAgent";
 import { saveChannelMessageToAstra } from "@/lib/db/messages";
-import { hash, sinInstrumentSha256, startObservation } from "@/lib/experimental/sinRda/capture";
+import { classifyUpdateOneCounts, hash, instrument, sinInstrumentSha256, startObservation, TurnObservation, withTurnObservation, withoutTurnObservation } from "@/lib/experimental/sinRda/capture";
+import { runWithConversationOwnership } from "@/lib/ownership/conversationOwnershipContext";
 import { readEvidence } from "@/lib/experimental/sinRda/spool";
 import { runPilotCommand } from "../../scripts/semantic-normalization-spike/sin-rda/cli";
 import { evaluateCapture, parseCapture } from "../../scripts/semantic-normalization-spike/sin-rda/process";
@@ -26,7 +28,13 @@ vi.mock("@/lib/db/guests", () => ({
   createGuest: vi.fn(async () => {}),
   updateGuest: vi.fn(async () => {}),
 }));
-vi.mock("@/lib/db/convState", () => ({
+const astra = vi.hoisted(() => ({ updateOne: vi.fn(), findOne: vi.fn() }));
+vi.mock("@/lib/astra/connection", () => ({
+  getAstraDB: () => ({ collection: () => astra }),
+}));
+vi.mock("@/lib/db/convState", async importOriginal => ({
+  ...(await importOriginal<typeof import("@/lib/db/convState")>()),
+
   getConvState: vi.fn(async () => currentState),
   upsertConvState: vi.fn(async (_hotelId: string, _conversationId: string, patch: any) => {
     currentState = { ...(currentState || {}), ...patch };
@@ -95,9 +103,12 @@ vi.mock("@langchain/openai", () => ({
 }));
 
 import { handleIncomingMessage } from "@/lib/handlers/messageHandler";
+import { agentGraph } from "@/lib/agents";
 import { confirmAndCreate } from "@/lib/agents/reservations";
 import { getMessagesByConversation } from "@/lib/db/messages";
 import { getGuest } from "@/lib/db/guests";
+
+const db = await vi.importActual<typeof import("@/lib/db/convState")>("@/lib/db/convState");
 
 function msg(content: string) {
   return {
@@ -640,9 +651,10 @@ describe("SIN–RDA en el runtime Web", () => {
       const historyReader = vi.mocked(getMessagesByConversation);
       historyReader.mockResolvedValue((historyMode === "available" ? [previous, delivered, ...noise] : []) as never);
       if (historyMode === "unavailable") historyReader.mockRejectedValueOnce(new Error("fixture history read failure"));
-      vi.mocked(updateConversationState).mockImplementation(async (_hotel, _conversation, patch) => {
+      astra.updateOne.mockReset().mockResolvedValue({ matchedCount: 1, modifiedCount: 1, upsertedCount: 0 });
+      vi.mocked(updateConversationState).mockImplementation(async (hotel, conversation, patch, label) => {
         currentState = { ...currentState, ...patch };
-        return { matchedCount: 1, modifiedCount: 1 } as never;
+        return db.upsertConvState(hotel, conversation, patch, label);
       });
       vi.mocked(debugLog).mockImplementation((label: unknown) => {
         if (failure === "lab" && String(label).startsWith("[lab-c05]")) throw new Error("fixture logger");
@@ -661,7 +673,7 @@ describe("SIN–RDA en el runtime Web", () => {
       const saved = vi.mocked(saveChannelMessageToAstra).mock.calls.map(([entry]) => ({
         content: entry.content, suggestion: entry.suggestion, status: entry.status, role: entry.role,
       }));
-      return { writes, saved, reply: sends.mock.calls, actions: vi.mocked(askAvailability).mock.calls,
+      return { writes, astraWrites: astra.updateOne.mock.calls, saved, reply: sends.mock.calls, actions: vi.mocked(askAvailability).mock.calls,
         finalState: currentState };
     };
     try {
@@ -694,6 +706,16 @@ describe("SIN–RDA en el runtime Web", () => {
       expect(report.decisionIds.length).toBeGreaterThan(0);
       expect(report.evaluations.length).toBeGreaterThan(0);
       expect(report.evaluations.some(entry => entry.candidate.application === "applied")).toBe(true);
+      const label = content === inquiry ? "persistAvailabilityInquiry" : "persistCreateDraft";
+      const tagged = capture.events.filter(event => event.event === "state-request" && event.fields.label === label);
+      const focalWrites = vi.mocked(updateConversationState).mock.calls.filter(call => call[3] === label);
+      expect(focalWrites.length).toBeGreaterThan(0);
+      expect(tagged).toHaveLength(focalWrites.length);
+      for (const request of tagged) {
+        expect(request.point).toBe("upsertConvState");
+        expect(capture.events.filter(event => event.event === "state-result" && event.operationId === request.id))
+          .toHaveLength(1);
+      }
       for (const entry of report.evaluations) {
         expect(entry.candidate.after.conversationFocus.status).toBe("unknown");
         expect(entry.candidate.grounds).toEqual([]);
@@ -704,6 +726,7 @@ describe("SIN–RDA en el runtime Web", () => {
         inputSha256: hash(JSON.stringify([input.message, input.allowedContext])),
         instrumentSha256: sinInstrumentSha256, output };
       expect(evaluateCapture(capture, original).originalStatus).toBe("available");
+      expect(evaluateCapture({ ...capture, inputTruncated: true }, original).originalStatus).toBe("unavailable");
       expect(evaluateCapture(capture, { ...original, caseId: hash("other") }).originalStatus).toBe("unavailable");
       if (content === inquiry) {
         const cli = (command: string) => runPilotCommand([command, directory, capture.key]);
@@ -790,6 +813,483 @@ describe("SIN–RDA en el runtime Web", () => {
         return undefined as never;
       });
       await rm(directory, { recursive: true, force: true });
+    }
+  });
+});
+
+function deferred<T = void>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((ok, fail) => { resolve = ok; reject = fail; });
+  return { promise, resolve, reject };
+}
+
+describe("Frontera transversal SIN–RDA", () => {
+  const matched = { matchedCount: 1, modifiedCount: 1, upsertedCount: 0 };
+  const notModified = { matchedCount: 1, modifiedCount: 0, upsertedCount: 0 };
+  const inserted = { matchedCount: 0, modifiedCount: 0, upsertedCount: 1 };
+  const unmatched = { matchedCount: 0, modifiedCount: 0, upsertedCount: 0 };
+  const writeError = new Error("fixture transport error");
+  const base = { ...msg("¿Podría quedarme una noche más?"), messageId: "fixture", timestamp: "2026-12-21T13:00:00.000Z" };
+  let directory: string;
+
+  function select(message = base) {
+    vi.stubEnv("SIN_RDA_CAPTURE", "1");
+    vi.stubEnv("SIN_RDA_HOTEL_ID", message.hotelId);
+    vi.stubEnv("SIN_RDA_CONVERSATION_ID", message.conversationId);
+    return startObservation(message, [], message.timestamp, () => ({
+      activeReservationContext: { kind: "reservation", phase: "confirmed", reservationId: "RES-SYNTHETIC" },
+    }))!;
+  }
+
+  async function readTurn(message = base) {
+    const key = hash(JSON.stringify([hash(message.hotelId), hash(message.conversationId), hash(message.messageId), instrument]));
+    const file = join(directory, `${key}.capture.json`);
+    await vi.waitFor(async () => expect(await stat(file)).toBeDefined());
+    return parseCapture(await readEvidence(file));
+  }
+
+  function write(patch: Parameters<typeof db.upsertConvState>[2], message = base) {
+    return db.upsertConvState(message.hotelId, message.conversationId, patch);
+  }
+
+  function writeMarker(reservationId: string, message = base) {
+    return write({ activeReservationContext: {
+      kind: "reservation", phase: "confirmed", reservationId, updatedAt: message.timestamp,
+    } }, message);
+  }
+
+  beforeEach(async () => {
+    directory = await mkdtemp(join(tmpdir(), "begaia-write-observation-"));
+    vi.stubEnv("SIN_RDA_DIRECTORY", directory);
+    vi.stubEnv("LAB_C05_CAPTURE", "0");
+    astra.updateOne.mockReset().mockResolvedValue(matched);
+    astra.findOne.mockReset().mockResolvedValue(null);
+    vi.mocked(getMessagesByConversation).mockReset().mockResolvedValue([]);
+    vi.mocked(updateConversationState).mockImplementation(db.upsertConvState);
+    vi.clearAllMocks();
+  });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    await rm(directory, { recursive: true, force: true, maxRetries: 3 });
+  });
+
+  it("correlaciona retornos invertidos y separa turnos simultáneos, anidados y ajenos", async () => {
+    const turn = select();
+    const second = { ...base, messageId: "concurrent" };
+    const concurrent = select(second);
+    const nested = { ...base, messageId: "nested", conversationId: "nested-conversation" };
+    const nestedObserver = select(nested);
+    const firstReturn = deferred<typeof matched>();
+    const secondReturn = deferred<typeof matched>();
+    const started = deferred();
+    const afterClose = deferred();
+    let late!: Promise<unknown>;
+    astra.updateOne.mockReturnValueOnce(firstReturn.promise).mockReturnValueOnce(secondReturn.promise);
+    const observed = withTurnObservation(turn, async () => {
+      const one = write({ activeReservationContext: { kind: "draft", phase: "collecting", updatedAt: base.timestamp } });
+      const two = write({ desiredAction: "create" });
+      started.resolve();
+      await two;
+      await withTurnObservation(nestedObserver, async () => {
+        await writeMarker("wrong-object");
+        await writeMarker("nested", nested);
+      });
+      await withoutTurnObservation(() => writeMarker("nested-unobserved"));
+      await write({ updatedBy: "admin", lastEventCity: "fixture" });
+      late = afterClose.promise.then(() => writeMarker("late"));
+      await one;
+    });
+    await started.promise;
+    await writeMarker("external");
+    await withTurnObservation(concurrent, () => writeMarker("second-turn"));
+    secondReturn.resolve(notModified);
+    firstReturn.resolve(matched);
+    await observed;
+    afterClose.resolve();
+    await late;
+
+    const capture = await readTurn();
+    const report = evaluateCapture(capture);
+    expect(capture.coverage).toBe("partial");
+    expect(capture.events.map(event => [event.event, event.operationId])).toEqual([
+      ["state-request", capture.events[0].id], ["state-request", capture.events[1].id],
+      ["state-result", capture.events[1].id], ["state-result", capture.events[0].id],
+    ]);
+    expect(report.evaluations.map(entry => entry.writeOutcome)).toEqual(["modified", "matched_without_modification"]);
+    expect(report.evaluations[0].candidate).toMatchObject({
+      phase: "unknown", application: "applied", operationalTarget: { status: "unknown" },
+      before: { activeReservationRef: { status: "unknown" } }, after: { activeReservationRef: { status: "unknown" } },
+      requested: { activeReservationRef: { status: "absent" }, activeReservationContext: { status: "known" } },
+      grounds: [], conserved: [],
+    });
+    expect(report.evaluations[1].candidate.requested).not.toHaveProperty("activeReservationRef");
+    expect(report.evaluations[1].candidate.requested.conversationFocus).toMatchObject({
+      status: "known", value: { action: "create" },
+    });
+    expect(report.initialTurnState?.activeReservationRef).toBe(hash("RES-SYNTHETIC"));
+    expect((await readTurn(second)).events[0].fields.facets).toMatchObject({ activeReservationRef: hash("second-turn") });
+    expect((await readTurn(nested)).events[0].fields.facets).toMatchObject({ activeReservationRef: hash("nested") });
+    expect(astra.findOne).not.toHaveBeenCalled();
+  });
+
+  it("conserva el resultado funcional, el CAS y la incertidumbre tras error o límite de eventos", async () => {
+    const observer = select();
+    const guard = db.createConversationWriterGuard({
+      operationId: "fixture-owner", writerKind: "test", instanceId: "fixture", buildId: "fixture",
+      messageId: base.messageId,
+    });
+    const owner = { hotelId: base.hotelId, conversationId: base.conversationId, guard };
+    astra.updateOne.mockResolvedValueOnce(inserted).mockResolvedValueOnce(unmatched).mockRejectedValueOnce(writeError);
+    const afterClose = deferred();
+    let late!: Promise<unknown>;
+    const failure = new Error("handler exception");
+    await expect(withTurnObservation(observer, async () => {
+      expect(await write({ desiredAction: undefined })).toBe(inserted);
+      await expect(runWithConversationOwnership(owner, () => write({ activeFlow: null })))
+        .rejects.toThrow("owned conversation state mutation lost ownership CAS");
+      await expect(write({ desiredAction: "modify" })).rejects.toBe(writeError);
+      for (let i = 0; i < 20; i++) await write({ activeFlow: "reservation" });
+      observer.record("decision", "general_create", { purpose: "fixture" });
+      await writeMarker("limit");
+      await writeMarker("beyond-limit");
+      late = afterClose.promise.then(() => writeMarker("after-exception"));
+      throw failure;
+    })).rejects.toBe(failure);
+    afterClose.resolve();
+    await late;
+    expect(astra.updateOne.mock.calls[1][0]).toMatchObject({ "conversationWriterGuard.token": guard.token });
+    expect(astra.updateOne.mock.calls[1][2]).toBeUndefined();
+    expect(astra.findOne).toHaveBeenCalledTimes(1);
+
+    const capture = await readTurn();
+    const { evaluations } = evaluateCapture(capture);
+    expect(capture).toMatchObject({ truncated: true, coverage: "partial" });
+    expect(capture.events).toHaveLength(48);
+    expect(evaluations.slice(0, 3).map(entry => [entry.writeOutcome, entry.candidate.application])).toEqual([
+      ["inserted", "applied"], ["rejected", "unknown"], ["uncertain", "unknown"],
+    ]);
+    expect(evaluations[0].candidate.requested.desiredAction).toEqual({ status: "absent" });
+    expect(evaluations.at(-1)).toMatchObject({ writeOutcome: "unknown", candidate: { application: "unknown" } });
+
+    const [request, result] = capture.events;
+    const duplicate = { ...result, id: `${capture.key}.3` };
+    const candidateFor = (events: typeof capture.events) => evaluateCapture(parseCapture({ ...capture, events })).evaluations[0];
+    expect(candidateFor([request, result, duplicate]).candidate.application).toBe("unknown");
+    expect(candidateFor([request]).candidate.application).toBe("unknown");
+    expect(candidateFor([request, { ...result, operationId: `${hash("other")}.1` }]).candidate.application).toBe("unknown");
+    expect(candidateFor([request, { ...result, fields: { outcome: "inserted", unexpected: true } }]).candidate.application)
+      .toBe("unknown");
+    expect(candidateFor([request, { ...result, fields: { outcome: "inserted" } }]).candidate.application)
+      .toBe("unknown");
+    expect(candidateFor([{ ...request, fields: { facets: { conversationFocus: { active: false, subFlow: "create" } } } }])
+      .candidate.requested).not.toHaveProperty("conversationFocus");
+    expect(evaluateCapture({ ...capture, inputTruncated: true }).originalStatus).toBe("unavailable");
+    expect(candidateFor([{ ...request, fields: { facets: {} } }])).toBeUndefined();
+    expect(candidateFor([{ ...request, operationId: result.id }])).toBeUndefined();
+
+    const legacy = parseCapture({ ...capture, truncated: false, events: [
+      { ...request, point: "persistCreateDraft", fields: { patch: { desiredAction: "create" } } },
+      { ...result, point: "persistCreateDraft", fields: { outcome: "modified", modifiedCount: 1 } },
+    ] });
+    expect(evaluateCapture(legacy).evaluations[0].candidate).toMatchObject({
+      phase: "preparation", application: "applied", before: { activeReservationRef: { status: "known" } },
+    });
+  });
+
+  it("degrada retornos contradictorios de updateOne en runtime y en el CLI", async () => {
+    const observer = select();
+    const guardianReceipt = { matchedCount: 2, modifiedCount: 2, upsertedCount: 1 };
+    astra.updateOne.mockResolvedValueOnce(guardianReceipt);
+    await expect(withTurnObservation(observer, () => write({ desiredAction: "create" }))).resolves.toBe(guardianReceipt);
+    expect(astra.updateOne).toHaveBeenCalledTimes(1);
+    const capture = await readTurn();
+    const [request, result] = capture.events;
+    expect(result.fields).toEqual({ outcome: "uncertain", ...guardianReceipt });
+
+    const cases = [
+      { counts: matched, classification: "modified", declared: "modified", admitted: "modified" },
+      { counts: inserted, classification: "inserted", declared: "inserted", admitted: "inserted" },
+      { counts: notModified, classification: "matched_without_modification", declared: "matched_without_modification",
+        admitted: "matched_without_modification" },
+      { counts: unmatched, classification: "rejected", declared: "rejected", admitted: "rejected" },
+      { counts: guardianReceipt, classification: "uncertain", declared: "inserted", admitted: "uncertain" },
+      { counts: { ...matched, matchedCount: 2 }, classification: "uncertain", declared: "modified", admitted: "uncertain" },
+      { counts: { ...matched, modifiedCount: 2 }, classification: "uncertain", declared: "modified", admitted: "uncertain" },
+      { counts: { ...inserted, upsertedCount: 2 }, classification: "uncertain", declared: "inserted", admitted: "uncertain" },
+      { counts: { ...matched, matchedCount: 0 }, classification: "uncertain", declared: "rejected", admitted: "uncertain" },
+      { counts: { ...inserted, modifiedCount: 1 }, classification: "uncertain", declared: "inserted", admitted: "uncertain" },
+      { counts: { ...inserted, matchedCount: 1 }, classification: "uncertain", declared: "inserted", admitted: "uncertain" },
+      { counts: { ...inserted, modifiedCount: -1 }, classification: "uncertain", declared: "inserted", admitted: "uncertain" },
+      { counts: { ...inserted, matchedCount: 0.5 }, classification: "uncertain", declared: "inserted", admitted: "uncertain" },
+      { counts: { matchedCount: 1, modifiedCount: 1 }, classification: "uncertain", declared: "modified", admitted: "uncertain" },
+      { counts: { matchedCount: 0, upsertedCount: 1 }, classification: "uncertain", declared: "inserted", admitted: "uncertain" },
+      { counts: { modifiedCount: 0, upsertedCount: 1 }, classification: "uncertain", declared: "inserted", admitted: "uncertain" },
+      { counts: { upsertedCount: 1 }, classification: "uncertain", declared: "inserted", admitted: "uncertain" },
+      { counts: { matchedCount: 0, upsertedCount: 0 }, classification: "uncertain", declared: "rejected", admitted: "uncertain" },
+      { counts: matched, classification: "modified", declared: "inserted", admitted: "uncertain" },
+      { counts: matched, classification: "modified", declared: "uncertain", admitted: "uncertain" },
+    ];
+    const evaluateEvents = (events: typeof capture.events) =>
+      evaluateCapture(parseCapture({ ...capture, events })).evaluations[0];
+    for (const { counts, classification, declared, admitted } of cases) {
+      const fields = { ...counts, outcome: declared };
+      expect(classifyUpdateOneCounts(counts), JSON.stringify(fields)).toBe(classification);
+      const evaluation = evaluateEvents([request, { ...result, fields }]);
+      const applied = admitted === "inserted" || admitted === "modified";
+      expect(evaluation, JSON.stringify(fields)).toMatchObject({
+        resultId: result.id, writeOutcome: admitted, candidate: { application: applied ? "applied" : "unknown" },
+      });
+      expect(evaluation.evidence.some(entry => entry.kind === "transition" && entry.stage === "application")).toBe(applied);
+    }
+
+    const validResult = { ...result, fields: { ...inserted, outcome: "inserted" } };
+    for (const events of [[request], [request, validResult, { ...validResult, id: `${capture.key}.3` }]]) {
+      expect(evaluateEvents(events)).toMatchObject({ writeOutcome: "unknown", candidate: { application: "unknown" } });
+    }
+  });
+
+  it("conserva los argumentos y resultados bajo ownership en los cuatro modos del observador", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(base.timestamp));
+    const guard = db.createConversationWriterGuard({
+      operationId: "parity-owner", writerKind: "test", instanceId: "fixture", buildId: "fixture",
+    });
+    const owner = { hotelId: base.hotelId, conversationId: base.conversationId, guard };
+    const run = async (mode: "off" | "on" | "capture-error" | "publication-error") => {
+      vi.setSystemTime(new Date(base.timestamp));
+      const message = { ...base, messageId: mode };
+      vi.stubEnv("SIN_RDA_DIRECTORY", mode === "publication-error" ? join(directory, "missing") : directory);
+      const observer = mode === "off" ? undefined : select(message);
+      if (observer && mode === "capture-error") {
+        vi.spyOn(observer, "recordWriteRequest").mockImplementation(() => { throw new Error("fixture capture failure"); });
+      }
+      astra.updateOne.mockReset().mockResolvedValueOnce(matched).mockResolvedValueOnce(unmatched)
+        .mockRejectedValueOnce(writeError);
+      astra.findOne.mockClear();
+      const result = await runWithConversationOwnership(owner, () => withTurnObservation(observer, async () => {
+        const accepted = await write({ desiredAction: "create" }, message);
+        const errors = [];
+        for (const action of ["modify", "cancel"] as const) {
+          try { await write({ desiredAction: action }, message); }
+          catch (error) { errors.push(error); }
+        }
+        return { accepted, errors };
+      }));
+      const outcome = {
+        writes: astra.updateOne.mock.calls,
+        reads: astra.findOne.mock.calls,
+        result: { accepted: result.accepted, errors: result.errors.map(error => (error as Error).message) },
+      };
+      expect(result.accepted).toBe(matched);
+      expect(result.errors[1]).toBe(writeError);
+      if (mode === "on" || mode === "capture-error") await readTurn(message);
+      return outcome;
+    };
+    const baseline = await run("off");
+    expect(baseline.writes).toHaveLength(3);
+    expect(baseline.writes.every(([filter, , options]) => options === undefined &&
+      filter["conversationWriterGuard.token"] === guard.token)).toBe(true);
+    expect(baseline.reads).toHaveLength(1);
+    expect(await run("on")).toEqual(baseline);
+    expect(await run("capture-error")).toEqual(baseline);
+    expect(await run("publication-error")).toEqual(baseline);
+  });
+
+  it("una escritura administrativa no publica captura", async () => {
+    const observer = select();
+    const publish = vi.spyOn(globalThis, "setImmediate");
+    expect(await withTurnObservation(observer, () => write({ updatedBy: "system", lastEventCity: "fixture" }))).toBe(matched);
+    expect(publish).not.toHaveBeenCalled();
+    expect(await readdir(directory)).toEqual([]);
+  });
+
+  it("conserva la inicialización CAS y registra una sola pareja por snapshot genérico", async () => {
+    const run = async (messageId: string, content: string) => {
+      currentState = null;
+      const message = { ...base, messageId, content };
+      select(message);
+      await handleIncomingMessage(message, { mode: "automatic", sendReply: async () => {} });
+      return readTurn(message);
+    };
+    const create = await run("specialized-cas",
+      "Hola, quiero hacer una reserva para el 19 de noviembre de 2027 hasta el 22 de noviembre de 2027, una doble para dos personas a nombre de María López");
+    const specialized = create.events.filter(event => event.point === "initializeCreateDraftIfLatest");
+    expect(specialized.map(event => event.event)).toEqual(["state-request", "state-result"]);
+    expect(specialized[1]).toMatchObject({ operationId: specialized[0].id, fields: { outcome: "modified" } });
+    expect(evaluateCapture(create).evaluations.find(entry => entry.requestId === specialized[0].id)?.candidate.phase)
+      .toBe("preparation");
+
+    vi.clearAllMocks();
+    const snapshot = await run("snapshot", "Quiero reservar una doble con entrada el 26 de diciembre de 2026");
+    const writes = vi.mocked(updateConversationState).mock.calls.filter(call => call[3] === "persistCreateDraftSnapshot");
+    const requests = snapshot.events.filter(event => event.fields.label === "persistCreateDraftSnapshot");
+    expect(writes).toHaveLength(1);
+    expect(requests).toHaveLength(1);
+    expect(requests[0].point).toBe("upsertConvState");
+    expect(snapshot.events.filter(event => event.event === "state-result" && event.operationId === requests[0].id))
+      .toHaveLength(1);
+  });
+
+  it.each(["normal", "reject", "timeout"] as const)("delimita Graph ante %s con paridad funcional", async outcome => {
+    const seed = () => {
+      const reservationSlots = { guestName: "Huésped Sintético", roomType: "double", checkIn: "2026-12-26",
+        checkOut: "2026-12-28", numGuests: "2" };
+      return {
+        reservationSlots, activeFlow: null, salesStage: "close", conversationStage: "reservation_confirmed",
+        lastCategory: outcome === "normal" ? "reservation" : "retrieval_based", activeReservationContext: { kind: "reservation", phase: "confirmed",
+          reservationId: "RES-SYNTHETIC", updatedAt: base.timestamp },
+        lastReservation: { ...reservationSlots, reservationId: "RES-SYNTHETIC", status: "created",
+          createdAt: base.timestamp, channel: "web" },
+      };
+    };
+
+    const run = async (enabled: boolean, suffix: string, failure?: "record" | "scope") => {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      vi.setSystemTime(new Date(base.timestamp));
+      vi.clearAllMocks();
+      const timer = vi.spyOn(globalThis, "setTimeout");
+      const clearTimer = vi.spyOn(globalThis, "clearTimeout");
+      const message = { ...base, messageId: `graph-${outcome}-${suffix}` };
+      select(message);
+      vi.stubEnv("SIN_RDA_CAPTURE", enabled ? "1" : "0");
+      currentState = seed();
+      const entered = deferred();
+      const invok = deferred();
+      const late = deferred();
+      const lateStarted = deferred();
+      const afterHandler = deferred();
+      const fallbackStarted = deferred();
+      const finishFallback = deferred<typeof matched>();
+      astra.updateOne.mockImplementation(async (_filter, update) => {
+        if (update.$set.activeFlow === "reservation") {
+          fallbackStarted.resolve();
+          return finishFallback.promise;
+        }
+        return matched;
+      });
+      const finishBeforeTimeoutWrite = deferred<typeof matched>();
+      let priorReturn: Promise<unknown> | undefined;
+      let detached: Promise<unknown> | undefined;
+      const restore = vi.spyOn(TurnObservation.prototype, "recordWriteRequest");
+      if (failure === "record") restore.mockImplementation(() => { throw new Error("fixture observer"); });
+      const originalRun = AsyncLocalStorage.prototype.run;
+      const runScope = vi.spyOn(AsyncLocalStorage.prototype, "run");
+      if (failure === "scope") {
+        let experimentalScopes = 0;
+        runScope.mockImplementation(function (this: AsyncLocalStorage<unknown>, store, callback, ...args) {
+          if (store && typeof store === "object" && "observer" in store && ++experimentalScopes === 2) {
+            throw new Error("fixture child context");
+          }
+          return originalRun.call(this, store, callback, ...args);
+        });
+      }
+      const graph = vi.mocked(agentGraph.invoke);
+      const graphFailure = new Error("fixture graph rejection");
+      graph.mockImplementationOnce(async () => {
+        if (outcome === "timeout") {
+          astra.updateOne.mockReturnValueOnce(finishBeforeTimeoutWrite.promise);
+          priorReturn = writeMarker("graph-before-timeout", message);
+        }
+        detached = late.promise.then(async () => {
+          const result = await writeMarker("graph-after-wait", message);
+          lateStarted.resolve();
+          await afterHandler.promise;
+          return { result, afterClose: await writeMarker("graph-after-handler", message) };
+        });
+        entered.resolve();
+        await invok.promise;
+        if (outcome === "reject") throw graphFailure;
+        await writeMarker("graph-normal", message);
+        return { messages: [{ role: "assistant", content: "Contenido genérico del grafo." }] as never,
+          category: "retrieval_based" };
+      });
+      const sends = vi.fn(async () => {});
+      const handler = handleIncomingMessage(message, { mode: "automatic", sendReply: sends });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(graph).toHaveBeenCalledTimes(1);
+      await entered.promise;
+      if (outcome === "timeout") await vi.advanceTimersByTimeAsync(400000);
+      else {
+        invok.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      await fallbackStarted.promise;
+      const external = await writeMarker("external", message);
+      late.resolve();
+      await lateStarted.promise;
+      finishBeforeTimeoutWrite.resolve(matched);
+      const prior = await priorReturn;
+      finishFallback.resolve(matched);
+      await handler;
+      afterHandler.resolve();
+      const detachedResult = await detached;
+      // Let the detached Graph itself settle after exercising both late writes.
+      if (outcome === "timeout") {
+        invok.resolve();
+        await graph.mock.results[0].value;
+      }
+      const observed = {
+        graph: graph.mock.calls, writes: astra.updateOne.mock.calls,
+        reply: sends.mock.calls, timer: timer.mock.calls.map(([, delay]) => delay),
+        graphTimerCleared: clearTimer.mock.calls.some(([handle]) =>
+          timer.mock.results[timer.mock.calls.findIndex(([, delay]) => delay === 400000)]?.value === handle),
+        errors: vi.mocked(debugLog).mock.calls.filter(([label]) => label === "[bodyLLM] agentGraph error")
+          .map(([, error]) => (error as Error).message),
+        external, prior, detachedResult,
+      };
+      timer.mockRestore();
+      clearTimer.mockRestore();
+      restore.mockRestore();
+      runScope.mockRestore();
+      vi.useRealTimers();
+      return { message, observed };
+    };
+
+    const baseline = await run(false, "off");
+    const enabled = await run(true, "on");
+    expect(enabled.observed).toEqual(baseline.observed);
+    expect(enabled.observed.timer.filter(delay => delay === 400000)).toHaveLength(1);
+    expect(enabled.observed.graphTimerCleared).toBe(true);
+    const capture = await readTurn(enabled.message);
+    const report = evaluateCapture(capture);
+    expect(capture.coverage).toBe("partial");
+    expect(capture.events.filter(event => event.event === "decision")).toEqual([]);
+    expect(report.evaluations.map(entry => entry.candidate.requested.activeReservationRef)).not.toContainEqual({
+      status: "known", value: hash("graph-after-wait"),
+    });
+    const requestMarkers = capture.events.filter(event => event.event === "state-request").map(event => {
+      const facets = event.fields.facets as { activeFlow?: string; activeReservationRef?: string | null };
+      return facets.activeReservationRef ?? facets.activeFlow;
+    });
+    expect(requestMarkers).not.toContain(hash("external"));
+    expect(requestMarkers).not.toContain(hash("graph-after-handler"));
+    if (outcome === "normal") {
+      expect(requestMarkers).toEqual([hash("graph-normal"), "reservation"]);
+      expect(report.evaluations[1].candidate.requested.activeReservationRef).toEqual({ status: "absent" });
+      expect(enabled.observed.reply.flat().join(" ")).toMatch(/sigo con tu reserva/i);
+      const failed = await run(true, "failed", "record");
+      expect(failed.observed).toEqual(baseline.observed);
+      expect(await readTurn(failed.message)).toMatchObject({ coverage: "partial", truncated: true });
+      const failedScope = await run(true, "failed-scope", "scope");
+      expect(failedScope.observed).toEqual(baseline.observed);
+      expect(evaluateCapture(await readTurn(failedScope.message)).evaluations.map(entry => entry.candidate.requested.activeFlow))
+        .toEqual([{ status: "known", value: "reservation" }]);
+    }
+    expect(requestMarkers).toContain("reservation");
+    if (outcome === "reject") {
+      expect(requestMarkers).toEqual(["reservation"]);
+      expect(enabled.observed.errors).toContain("fixture graph rejection");
+    }
+    if (outcome === "timeout") {
+      expect(enabled.observed.errors).toContain("[agentGraph.invoke] timeout 400000ms");
+      expect(requestMarkers).toContain(hash("graph-before-timeout"));
+      expect(requestMarkers).not.toContain(hash("graph-normal"));
+      expect(report.evaluations.find(entry => entry.candidate.requested.activeReservationRef?.status === "known" &&
+        entry.candidate.requested.activeReservationRef.value === hash("graph-before-timeout"))?.candidate.application).toBe("unknown");
     }
   });
 });

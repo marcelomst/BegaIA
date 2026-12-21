@@ -73,7 +73,9 @@ import { intentConfidenceByRules, slotsConfidenceByRules } from "@/lib/audit/con
 import type { Interpretation, SlotMap } from "@/types/audit";
 import { extractSlotsFromText, extractGuests, isSafeGuestName, isMetalinguisticHolderCandidate, extractDateRangeFromText, localizeRoomType, pickNearbyPromptKey, looksNearbyPoints, wantsNearbyImages, looksLikeName, normalizeNameCase, maxGuestsFor, ddmmyyyyToISO, chronoExtractDateRange, buildReservationMissingQuestion, formatGuestCountLabel } from "@/lib/agents/helpers";
 import { debugLog } from "@/lib/utils/debugLog";
-import { startObservation, type TurnObservation } from "@/lib/experimental/sinRda/capture";
+import {
+  observeGraphInvocation, startObservation, withoutTurnObservation, withTurnObservation, type TurnObservation,
+} from "@/lib/experimental/sinRda/capture";
 import type { RichPayload } from "@/types/richPayload";
 import { retrievalBased } from "@/lib/agents/retrieval_based";
 import { getConversationalDisplayName } from "@/lib/utils/conversationalDisplayName";
@@ -2367,7 +2369,7 @@ async function persistAvailabilityInquiry(
   labC05Log(pre, "state-request", "persistAvailabilityInquiry", () => ({ patch: labC05State(patch) }));
   let result;
   try {
-    result = await updateConversationState(pre.msg.hotelId, pre.conversationId, patch);
+    result = await updateConversationState(pre.msg.hotelId, pre.conversationId, patch, "persistAvailabilityInquiry");
   } finally {
     labC05StateResult(pre, "persistAvailabilityInquiry", result);
   }
@@ -2615,7 +2617,7 @@ async function persistCreateDraft(pre: PreLLMResult, slots: ReservationSlotsStri
   labC05Log(pre, "state-request", "persistCreateDraft", () => ({ patch: labC05State(patch) }));
   let result;
   try {
-    result = await updateConversationState(pre.msg.hotelId, pre.conversationId, patch);
+    result = await updateConversationState(pre.msg.hotelId, pre.conversationId, patch, "persistCreateDraft");
   } finally {
     labC05StateResult(pre, "persistCreateDraft", result);
   }
@@ -2642,7 +2644,7 @@ async function persistCreateDraftSnapshot(pre: PreLLMResult, slots: ReservationS
   labC05Log(pre, "state-request", "persistCreateDraftSnapshot", () => ({ patch: labC05State(patch) }));
   let result;
   try {
-    result = await updateConversationState(pre.msg.hotelId, pre.conversationId, patch);
+    result = await updateConversationState(pre.msg.hotelId, pre.conversationId, patch, "persistCreateDraftSnapshot");
   } finally {
     labC05StateResult(pre, "persistCreateDraftSnapshot", result);
   }
@@ -4600,13 +4602,16 @@ function extractLastAIText(messages: any[] | undefined): string {
 }
 
 /** Timeout defensivo para el grafo */
-async function withTimeout<T>(p: Promise<T>, ms: number, label = "graph"): Promise<T> {
+async function withTimeout<T>(p: Promise<T>, ms: number, label = "graph", closeObservation?: () => void): Promise<T> {
   let t: any;
   const timeout = new Promise<never>((_, rej) => {
     t = setTimeout(() => rej(new Error(`[${label}] timeout ${ms}ms`)), ms);
   });
   try { return await Promise.race([p, timeout]); }
-  finally { clearTimeout(t); }
+  finally {
+    clearTimeout(t);
+    closeObservation?.();
+  }
 }
 
 /** Emite por adapter si está; si no, por SSE directo */
@@ -13776,22 +13781,19 @@ async function bodyLLM(pre: PreLLMResult): Promise<any> {
         ];
 
         const graphInvocationStartedAtMs = Date.now();
-        graphResult = await withTimeout(
-          agentGraph.invoke({
-            hotelId: pre.msg.hotelId,
-            conversationId: pre.conversationId,
-            guestId: pre.guest?.guestId || pre.msg.guestId || null,
-            detectedLanguage: pre.msg.detectedLanguage,
-            normalizedMessage: String(pre.msg.content || ""),
-            messages: lcMessages,
-            reservationSlots: pre.currSlots,
-            meta: { channel: pre.msg.channel, prevCategory: pre.prevCategory },
-            salesStage: pre.st?.salesStage ?? undefined,
-            desiredAction: pre.st?.desiredAction ?? undefined,
-          }),
-          CONFIG.GRAPH_TIMEOUT_MS,
-          "agentGraph.invoke"
-        );
+        const invocation = observeGraphInvocation(() => agentGraph.invoke({
+          hotelId: pre.msg.hotelId,
+          conversationId: pre.conversationId,
+          guestId: pre.guest?.guestId || pre.msg.guestId || null,
+          detectedLanguage: pre.msg.detectedLanguage,
+          normalizedMessage: String(pre.msg.content || ""),
+          messages: lcMessages,
+          reservationSlots: pre.currSlots,
+          meta: { channel: pre.msg.channel, prevCategory: pre.prevCategory },
+          salesStage: pre.st?.salesStage ?? undefined,
+          desiredAction: pre.st?.desiredAction ?? undefined,
+        }));
+        graphResult = await withTimeout(invocation.result, CONFIG.GRAPH_TIMEOUT_MS, "agentGraph.invoke", invocation.close);
         const graphInvocationCompletedAtMs = Date.now();
 
         debugLog("[bodyLLM] graphResult", graphResult);
@@ -15550,8 +15552,8 @@ export async function handleIncomingMessage(
   const ORCH_ENABLED = process.env.USE_ORCHESTRATOR_AGENT === '1' || process.env.USE_ORCHESTRATOR_AGENT === 'true';
   const lockId = msg.conversationId || `${msg.hotelId}-${msg.channel}-${(msg.sender || msg.guestId || "guest")}`;
   // Aseguramos orden serial por conversación
-  let observer: TurnObservation | undefined;
-  return runQueued(lockId, async () => {
+  const handleQueued = async () => {
+    let observer: TurnObservation | undefined;
     // Flag runtime: si USE_PRE_POS_PIPELINE=1 activamos preLLM+posLLM (a menos que onlyBodyLLM lo fuerce)
     // Por defecto (sin la env) conservamos comportamiento actual (skip = true)
     const pipelineEnabled = process.env.USE_PRE_POS_PIPELINE === '1';
@@ -15610,7 +15612,14 @@ export async function handleIncomingMessage(
       if (!pre.options) pre.options = options ?? {};
     }
     pre = { ...pre, createDraftRevision };
-    if (observer) sinRdaTurns.set(pre, observer);
+    const selectedObserver = observer?.matches(pre.msg, pre.conversationId) ? observer : undefined;
+    if (selectedObserver) sinRdaTurns.set(pre, selectedObserver);
+    return withTurnObservation(selectedObserver,
+      () => continueTurn(pre, pipelineEnabled, skipPrePos, selectedObserver));
+  };
+  const continueTurn = async (
+    pre: PreLLMResult, pipelineEnabled: boolean, skipPrePos: boolean, observer?: TurnObservation,
+  ) => {
     const labTurn = labC05Selected(pre) ? { bodyEntered: false, decisionObserved: false } : undefined;
     if (labTurn) {
       labC05Turns.set(pre, labTurn);
@@ -15984,11 +15993,6 @@ export async function handleIncomingMessage(
         }
       }
     }
-  }).finally(() => {
-    try {
-      observer?.finish();
-    } catch {
-      // Observation is independent of the runtime result.
-    }
-  });
+  };
+  return withoutTurnObservation(() => runQueued(lockId, handleQueued));
 }

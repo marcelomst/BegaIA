@@ -1,6 +1,8 @@
 // Path: scripts/semantic-normalization-spike/sin-rda/process.ts
 import { z } from "zod";
-import { captureVersion, instrument, hash, sinInstrumentSha256 } from "../../../lib/experimental/sinRda/capture";
+import {
+  captureVersion, classifyUpdateOneCounts, focalWriteLabels, instrument, hash, sinInstrumentSha256, writeOutcomes, writePoint,
+} from "../../../lib/experimental/sinRda/capture";
 import { validateSinV2 } from "../sin-v2/validator";
 import { digestSinV2 } from "./rules/evaluate";
 import { VERSION, stateFacets, type Candidate, type Envelope, type Evidence } from "./rules/conversational-transition/contract";
@@ -14,6 +16,22 @@ const state = z.object({
   activeReservationRef: hex.optional(),
   focus: z.object({ subFlow: z.string(), active: z.boolean() }).nullable().optional(),
 });
+const token = z.string().regex(/^[\w-]{1,80}$/);
+const writeRequestFields = z.strictObject({
+  facets: z.strictObject({
+    activeFlow: token.nullable().optional(),
+    desiredAction: token.nullable().optional(),
+    activeReservationContext: z.strictObject({ kind: token, status: token }).nullable().optional(),
+    activeReservationRef: hex.nullable().optional(),
+    conversationFocus: z.strictObject({ subFlow: token, active: z.boolean() }).nullable().optional(),
+  }),
+  label: z.enum(focalWriteLabels).optional(),
+  updatedAt: z.iso.datetime().optional(),
+});
+const receiptCount = z.number().optional();
+const writeResultFields = z.strictObject({
+  outcome: z.enum(writeOutcomes), matchedCount: receiptCount, modifiedCount: receiptCount, upsertedCount: receiptCount,
+}).transform(({ outcome, ...counts }) => outcome === classifyUpdateOneCounts(counts) ? outcome : "uncertain");
 const eventSchema = z.object({
   id: z.string(),
   event: z.enum(["decision", "state-request", "state-result", "domain-request", "domain-result", "reply"]),
@@ -81,6 +99,19 @@ function stateFacetsFrom(source: ObservedState, requested = false): Candidate["b
   };
 }
 
+function transverseFacets(facets: z.infer<typeof writeRequestFields>["facets"]): Candidate["requested"] {
+  const requested = <T>(value: T | null | undefined) => value === null ? { status: "absent" as const } : optional(value);
+  const focus = facets.conversationFocus;
+  return {
+    activeFlow: requested(facets.activeFlow),
+    desiredAction: requested(facets.desiredAction),
+    activeReservationContext: requested(facets.activeReservationContext),
+    activeReservationRef: requested(facets.activeReservationRef),
+    conversationFocus: requested(focus?.active
+      ? { domain: "reservation", action: focus.subFlow, reservationRef: unknown } : focus === null ? null : undefined),
+  };
+}
+
 export function evaluateCapture(capture: ReturnType<typeof parseCapture>, generationRecord?: unknown) {
   const { events, turn, key } = capture;
   const input = admissibleSinInput(capture);
@@ -93,27 +124,38 @@ export function evaluateCapture(capture: ReturnType<typeof parseCapture>, genera
         sourceRef: `${key}.original.json#${record.data.instrumentSha256}` }
     : { status: "unavailable", reason: "No correlated validated SIN V2 original" };
   const decisions = events.filter(event => event.event === "decision" && event.fields.purpose);
-  const evaluations = events.flatMap(request => {
-    if (request.event !== "state-request" || request.operationId !== request.id || !request.fields.patch) return [];
-    const phase = request.point === "persistAvailabilityInquiry" ? "inquiry"
-      : ["persistCreateDraft", "persistCreateDraftSnapshot", "initializeCreateDraftIfLatest"].includes(request.point)
-        ? "preparation" : undefined;
+  const evaluations = events.flatMap((request, requestIndex) => {
+    if (request.event !== "state-request" || request.operationId !== request.id) return [];
+    const transverse = request.point === writePoint;
+    const projection = transverse ? writeRequestFields.safeParse(request.fields) : undefined;
+    if (transverse ? !projection?.success : !request.fields.patch) return [];
+    const label = projection?.data?.label ?? request.point;
+    const phase = label === "persistAvailabilityInquiry" ? "inquiry"
+      : label === "persistCreateDraft" || label === "persistCreateDraftSnapshot" ||
+        (!transverse && label === "initializeCreateDraftIfLatest") ? "preparation"
+        : transverse ? "unknown" : undefined;
     if (!phase) return [];
-    const facets = stateFacetsFrom(request.fields.patch, true);
+    const facets = projection?.success ? transverseFacets(projection.data.facets)
+      : stateFacetsFrom(request.fields.patch!, true);
     const requested: Candidate["requested"] = Object.fromEntries(
-      stateFacets.filter(facet => facets[facet].status !== "unknown").map(facet => [facet, facets[facet]]),
+      stateFacets.filter(facet => facets[facet]?.status !== "unknown" && facets[facet])
+        .map(facet => [facet, facets[facet]]),
     );
-    if (Object.keys(requested).length === 0) return [];
-    const returns = events.filter(event => event.event === "state-result" && event.point === request.point &&
-      event.operationId === request.id && events.indexOf(event) > events.indexOf(request));
-    const result = returns.length === 1 ? returns[0] : undefined;
-    const applied = result?.fields.outcome === "inserted" ||
-      (result?.fields.outcome === "modified" && (result.fields.modifiedCount ?? 0) > 0);
+    if (projection?.success ? !Object.values(projection.data.facets).some(value => value !== undefined)
+      : Object.keys(requested).length === 0) return [];
+    const returns = events.filter((event, index) => event.event === "state-result" && event.point === request.point &&
+      event.operationId === request.id && (transverse || index > requestIndex));
+    const uniqueResult = returns.length === 1 && events.indexOf(returns[0]) > requestIndex ? returns[0] : undefined;
+    const classified = transverse && uniqueResult ? writeResultFields.safeParse(uniqueResult.fields) : undefined;
+    const result = !transverse || classified?.success ? uniqueResult : undefined;
+    const writeOutcome = transverse ? classified?.data : result?.fields.outcome;
+    const applied = writeOutcome === "inserted" ||
+      (writeOutcome === "modified" && (transverse || (result?.fields.modifiedCount ?? 0) > 0));
     const candidate: Candidate = {
       version: VERSION, turn, object: { hotelId: turn.hotelId, conversationId: turn.conversationId, kind: "conversation_state" },
       candidateId: `${request.id}.candidate`, effectId: `${request.id}.effect`,
       originalDigest: original.status === "available" ? original.digest : null,
-      before: stateFacetsFrom(capture.before), requested, after: stateFacetsFrom({}),
+      before: stateFacetsFrom(transverse ? {} : capture.before), requested, after: stateFacetsFrom({}),
       operationalTarget: unknown, application: applied ? "applied" : "unknown",
       phase, conserved: [], grounds: [],
       uncertainties: [{ facet: "causalPredicate", detail: "Independent semantic evidence pending" }],
@@ -135,14 +177,17 @@ export function evaluateCapture(capture: ReturnType<typeof parseCapture>, genera
       if (previous.status !== "unknown") add("before", facet, `${key}.before`, previous);
       if (change) add("requested", facet, request.id, change);
     }
-    add("phase", "phase", request.id, phase);
+    if (phase !== "unknown") add("phase", "phase", request.id, phase);
     if (applied && result) add("application", "application", result.id, "applied");
     const audit = evaluateTransition({ candidate, candidateDigest, original }, { reviewRef: key, evidence });
-    return { requestId: request.id, resultId: result?.id, writeOutcome: result?.fields.outcome ?? "unknown",
+    return { requestId: request.id, resultId: result?.id, writeOutcome: writeOutcome ?? "unknown",
+      ...(transverse ? { point: writePoint, updatedAt: projection?.data?.updatedAt } : {}),
       candidate, candidateDigest, evidence, audit };
   });
   return { turn, key, historyStatus: capture.historyStatus,
-    coverage: capture.historyStatus === "available" && decisions.length && !capture.truncated
+    ...(evaluations.some(entry => entry.point === writePoint) ? { initialTurnState: capture.before } : {}),
+    coverage: capture.historyStatus === "available" && decisions.length && !capture.truncated && !capture.inputTruncated &&
+      !evaluations.some(entry => entry.point === writePoint && !entry.resultId)
       ? "focal_decision_observed" : "partial",
     decisionIds: decisions.map(event => event.id), originalStatus: original.status, operationalAuthorization: false, evaluations };
 }

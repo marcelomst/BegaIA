@@ -1,4 +1,5 @@
 // Path: lib/experimental/sinRda/capture.ts
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import type { MessageDoc } from "@/lib/db/messages";
 import type { ChannelMessage } from "@/types/channel";
@@ -15,9 +16,11 @@ const decisionPoints = new Set([
   "fast_create_history_dates", "general_inquiry", "inquiry_ambiguous_advance", "general_create",
   "general_new_create", "general_create_continuation", "general_create_affirmative",
 ]);
-const writers = new Set([
-  "persistAvailabilityInquiry", "persistCreateDraft", "persistCreateDraftSnapshot", "initializeCreateDraftIfLatest",
-]);
+export const focalWriteLabels = ["persistAvailabilityInquiry", "persistCreateDraft", "persistCreateDraftSnapshot"] as const;
+export type FocalWriteLabel = typeof focalWriteLabels[number];
+export const writePoint = "upsertConvState";
+export const writeOutcomes = ["modified", "inserted", "matched_without_modification", "rejected", "uncertain"] as const;
+
 const domainPoints = new Set(["deterministic_create", "initial_inquiry", "fast_inquiry", "general_inquiry"]);
 
 export const hash = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -45,6 +48,48 @@ export function projectState(value: unknown) {
   };
 }
 
+function projectWrite(set: Record<string, unknown>, unset: Record<string, unknown>) {
+  const effective = (field: string) => Object.hasOwn(unset, field) ? null
+    : Object.hasOwn(set, field) ? set[field] : undefined;
+  const context = effective("activeReservationContext");
+  const projected = projectState({
+    activeReservationContext: context,
+    conversationFocus: effective("conversationFocus"),
+    activeFlow: effective("activeFlow"),
+    desiredAction: effective("desiredAction"),
+  });
+  const active = object(context);
+  const { focus, activeReservationRef, ...facets } = projected;
+  return {
+    ...facets,
+    activeReservationRef: context === null || ((active.kind === "draft" || active.kind === "reservation") && active.reservationId == null)
+      ? null : activeReservationRef,
+    conversationFocus: focus,
+  };
+}
+
+type WriteRequest = { facets: ReturnType<typeof projectWrite>; label?: FocalWriteLabel; updatedAt: string };
+type WriteResult = {
+  outcome: typeof writeOutcomes[number];
+  matchedCount?: number;
+  modifiedCount?: number;
+  upsertedCount?: number;
+};
+
+export function classifyUpdateOneCounts(
+  { matchedCount, modifiedCount, upsertedCount }: Partial<Record<keyof Omit<WriteResult, "outcome">, unknown>>,
+): WriteResult["outcome"] {
+  if (matchedCount === 0 && modifiedCount === 0) {
+    if (upsertedCount === 1) return "inserted";
+    if (upsertedCount === 0) return "rejected";
+  }
+  if (matchedCount === 1 && upsertedCount === 0) {
+    if (modifiedCount === 1) return "modified";
+    if (modifiedCount === 0) return "matched_without_modification";
+  }
+  return "uncertain";
+}
+
 function projectEvent(event: string, fields: Record<string, unknown>) {
   switch (event) {
     case "decision":
@@ -69,7 +114,7 @@ function projectEvent(event: string, fields: Record<string, unknown>) {
 }
 
 const count = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
-type Fields = NonNullable<ReturnType<typeof projectEvent>>;
+type Fields = NonNullable<ReturnType<typeof projectEvent>> | WriteRequest | WriteResult;
 export type CaptureEvent = { id: string; event: string; point: string; operationId?: string; fields: Fields };
 export type Capture = {
   version: typeof captureVersion;
@@ -111,29 +156,67 @@ function priorDialogue(msg: ChannelMessage, history: readonly MessageDoc[], star
 export class TurnObservation {
   private readonly events: CaptureEvent[] = [];
   private readonly pending = new Map<string, string>();
-  private focal = false;
+  private publishable = false;
+  private openWrites = 0;
   private truncated = false;
   private closed = false;
 
-  constructor(private readonly directory: string, private readonly capture: Omit<Capture, "events" | "coverage" | "truncated">) {}
+  constructor(private readonly directory: string, private readonly capture: Omit<Capture, "events" | "coverage" | "truncated">,
+    private readonly identity: { hotelId: string; conversationId: string; messageId: string }) {}
+
+  isOpen() {
+    return !this.closed;
+  }
+
+  matches(msg: ChannelMessage, conversationId: string) {
+    return this.isOpen() && msg.channel === "web" && msg.direction !== "out" &&
+      msg.conversationId === conversationId && this.matchesObject(msg.hotelId, conversationId) &&
+      msg.messageId === this.identity.messageId;
+  }
+
+  matchesObject(hotelId: string, conversationId: string) {
+    return hotelId === this.identity.hotelId && conversationId === this.identity.conversationId;
+  }
+
+  private nextId() {
+    if (this.closed) return;
+    if (this.events.length === maxEvents) {
+      this.truncated = true;
+      return;
+    }
+    return `${this.capture.key}.${this.events.length + 1}`;
+  }
+
+  recordWriteRequest(fields: WriteRequest) {
+    const id = this.nextId();
+    if (!id) return;
+    this.events.push({ id, event: "state-request", point: writePoint, operationId: id, fields });
+    this.publishable = true;
+    this.openWrites++;
+    return id;
+  }
+
+  recordWriteResult(operationId: string, fields: WriteResult) {
+    const id = this.nextId();
+    if (!id) return;
+    this.events.push({ id, event: "state-result", point: writePoint, operationId, fields });
+    this.openWrites--;
+  }
 
   accepts(event: string, point: string) {
     if (this.closed) return false;
     if (event === "decision") return decisionPoints.has(point);
-    if (event === "state-request" || event === "state-result") return writers.has(point);
+    if (event === "state-request" || event === "state-result") return point === "initializeCreateDraftIfLatest";
     if (event === "domain-request" || event === "domain-result") return domainPoints.has(point);
-    return this.focal && event === "reply" && (point === "persist_suggestion" || point === "emit_web");
+    return this.publishable && event === "reply" && (point === "persist_suggestion" || point === "emit_web");
   }
 
   record(event: string, point: string, raw: Record<string, unknown>) {
     try {
       const fields = projectEvent(event, raw);
       if (!fields) return;
-      if (this.events.length >= maxEvents) {
-        this.truncated = true;
-        return;
-      }
-      const id = `${this.capture.key}.${this.events.length + 1}`;
+      const id = this.nextId();
+      if (!id) return;
       let operationId: string | undefined;
       if (event.endsWith("-request")) {
         operationId = id;
@@ -143,26 +226,32 @@ export class TurnObservation {
         this.pending.delete(point);
       }
       this.events.push({ id, event, point, operationId, fields });
-      this.focal = true;
+      this.publishable = true;
     } catch {
       this.truncated = true;
     }
   }
 
   markPartial() {
-    this.focal = true;
+    if (this.closed) return;
+    this.publishable = true;
     this.truncated = true;
   }
 
   finish() {
+    if (this.closed) return;
     this.closed = true;
-    if (!this.focal) return;
-    const truncated = this.truncated || this.capture.inputTruncated || this.pending.size > 0;
-    storeCapture(this.directory, {
-      ...this.capture, events: this.events, truncated,
-      coverage: this.capture.historyStatus === "available" && !truncated &&
-        this.events.some(({ event }) => event === "decision") ? "focal_decision_observed" : "partial",
-    });
+    if (!this.publishable) return;
+    const truncated = this.truncated || this.capture.inputTruncated || this.pending.size > 0 || this.openWrites > 0;
+    try {
+      storeCapture(this.directory, {
+        ...this.capture, events: this.events, truncated,
+        coverage: this.capture.historyStatus === "available" && !truncated &&
+          this.events.some(({ event }) => event === "decision") ? "focal_decision_observed" : "partial",
+      });
+    } catch {
+      // Publication is best-effort.
+    }
   }
 }
 
@@ -188,8 +277,103 @@ export function startObservation(msg: ChannelMessage, history: readonly MessageD
       },
       inputTruncated: msg.content.length > maxText || message.length > maxText,
       before: projectState(readState()),
-    });
+    }, { hotelId: msg.hotelId, conversationId: msg.conversationId, messageId: msg.messageId });
   } catch {
     return undefined;
+  }
+}
+
+type ObservationScope = { observer: TurnObservation; active: boolean };
+const observationScope = new AsyncLocalStorage<ObservationScope | undefined>();
+
+function runIsolated<T>(scope: ObservationScope | undefined, run: () => T): T {
+  let entered = false;
+  try {
+    return observationScope.run(scope, () => {
+      entered = true;
+      return run();
+    });
+  } catch (error) {
+    if (entered) throw error;
+    scope?.observer.markPartial();
+    const previous = observationScope.getStore();
+    if (!previous) return run();
+    // A failed child setup must not attribute the invocation to the parent.
+    observationScope.enterWith(undefined);
+    try {
+      return run();
+    } finally {
+      observationScope.enterWith(previous);
+    }
+  }
+}
+
+export function withoutTurnObservation<T>(run: () => T): T {
+  return observationScope.getStore() ? runIsolated(undefined, run) : run();
+}
+
+export function withTurnObservation<T>(
+  observer: TurnObservation | undefined, run: () => Promise<T>,
+): Promise<T> {
+  if (!observer) return run();
+  return runIsolated({ observer, active: true }, async () => {
+    try {
+      return await run();
+    } finally {
+      observer.finish();
+    }
+  });
+}
+
+const activeScope = (scope: ObservationScope | undefined): scope is ObservationScope =>
+  !!scope?.active && scope.observer.isOpen();
+
+export function observeGraphInvocation<T>(invoke: () => T): { result: T; close?: () => void } {
+  const parent = observationScope.getStore();
+  if (!activeScope(parent)) return { result: invoke() };
+  const child = { ...parent };
+  const close = () => { child.active = false; };
+  try {
+    return { result: runIsolated(child, invoke), close };
+  } catch (error) {
+    close();
+    throw error;
+  }
+}
+
+export function observeWriteRequest(
+  hotelId: string, conversationId: string, set: Record<string, unknown>, unset: Record<string, unknown>,
+  updatedAt: string, label?: FocalWriteLabel,
+) {
+  const scope = observationScope.getStore();
+  if (!activeScope(scope) || !scope.observer.matchesObject(hotelId, conversationId)) return;
+  try {
+    const facets = projectWrite(set, unset);
+    if (!Object.values(facets).some(value => value !== undefined)) return;
+    const operationId = scope.observer.recordWriteRequest({ facets, label, updatedAt });
+    if (operationId) return { scope, operationId };
+  } catch {
+    scope.observer.markPartial();
+  }
+}
+
+export function observeWriteResult(
+  operation: ReturnType<typeof observeWriteRequest>,
+  disposition: "accepted" | "owned-miss" | "unowned-miss" | "uncertain",
+  receipt?: unknown,
+) {
+  if (!operation || !activeScope(operation.scope) || observationScope.getStore() !== operation.scope) return;
+  try {
+    const { matchedCount, modifiedCount, upsertedCount } = object(receipt);
+    const counts = {
+      matchedCount: count(matchedCount), modifiedCount: count(modifiedCount), upsertedCount: count(upsertedCount),
+    };
+    const classified = classifyUpdateOneCounts({ matchedCount, modifiedCount, upsertedCount });
+    const outcome = disposition === "accepted" && classified !== "rejected" ? classified
+      : (disposition === "owned-miss" || disposition === "unowned-miss") && classified === "rejected"
+        ? "rejected" : "uncertain";
+    operation.scope.observer.recordWriteResult(operation.operationId, { outcome, ...counts });
+  } catch {
+    operation.scope.observer.markPartial();
   }
 }
