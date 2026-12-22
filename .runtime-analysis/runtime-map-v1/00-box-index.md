@@ -37,7 +37,32 @@ Los `code_refs` pueden quedar desactualizados si cambia `messageHandler.ts`, por
 
 ---
 
-## Refresh focal vigente — EXP-SIN-RDA-OBSERVATION-BOUNDARY-01
+## Refresh focal vigente — PIPELINE-GRAPH-CREATE-LATERAL-01
+
+```yaml
+hito_id: PIPELINE-GRAPH-CREATE-LATERAL-01
+commit_base: bcc7907474f660f5484c3980bbe186adb8bf3d95
+technical_push: confirmed
+previous_snapshot_commit: 086937b56556814a5bb54513fe89f209a5eac497
+messageHandler_lines: 16098
+previous_messageHandler_lines: 15998
+scanned_file: lib/handlers/messageHandler.ts
+top_level_code_refs_status: fresh
+internal_code_refs_status: needs_refresh
+global_freshness_claim_allowed: false
+functions:
+  preLLM: L6310-L6523
+  bodyLLM: L7816-L15065
+  posLLM: L15560-L15601
+  handleIncomingMessage: L15613-L15615
+  handleIncomingMessageWithPlanner: L15622-L16098
+```
+
+El refresh conserva los IDs de caja. Los rangos de función corresponden al scan acreditado. Las referencias internas por caja quedan en `needs_refresh`. [Scan y auditoría de cajas](00-snapshot.md#refresh-focal-vigente--pipeline-graph-create-lateral-01).
+
+<a id="refresh-focal-vigente--exp-sin-rda-observation-boundary-01"></a>
+
+## Refresh focal histórico — EXP-SIN-RDA-OBSERVATION-BOUNDARY-01
 
 ```yaml
 hito_id: EXP-SIN-RDA-OBSERVATION-BOUNDARY-01

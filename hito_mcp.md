@@ -19497,3 +19497,21 @@ SIN V2 y RDA, TypeScript y `git diff --check`. El
 [refresh focal del Runtime Map V1](.runtime-analysis/runtime-map-v1/00-snapshot.md#refresh-focal-vigente--exp-sin-rda-observation-boundary-01)
 registra la auditoría de cajas, los cuatro rangos de función y las referencias
 focales acreditadas.
+
+---
+
+### PIPELINE-GRAPH-CREATE-LATERAL-01
+
+- Clasificación del cambio: `existing_repo_change`. Clasificación documental: `hito_plus_evolucion`.
+- Commit técnico: `bcc7907474f660f5484c3980bbe186adb8bf3d95` (`refactor(pipeline): plan create lateral decisions in mhFlowGraph`). Push confirmado en `origin/main` (`refs/heads/main`).
+- Gate Guardian: `valid`. Canonicidad: `mantiene`. `messageHandler` conserva la autoridad sobre los efectos y la política canónica de los recorridos delegados.
+
+En el primer slice experimental offline, `mhFlowGraph.plan` ejecuta la regla compartida `createLateralAdmission` v2 y retorna en la fase de planificación. `messageHandler` consume el plan y ejecuta KB, failsafe, persistencia y emisión. La variación causal integrada acredita el uso del plan y el repositorio simulado acredita la conservación del borrador.
+
+En el lateral admitido con KB aceptada, el baseline y FIX01 podían solicitar dos veces el mismo patch de categoría tras el rechazo del escritor. FIX02 conserva una sola solicitud de ese patch, mantiene la llamada histórica a `agentGraph` y permite el patch distinto de referencia. El caso delegado conserva sus tres solicitudes históricas.
+
+AGPT autorizó la divergencia de cardinalidad. Si el escritor falla antes de aplicar el patch, la categoría persistida puede quedar en `reservation` mientras la respuesta efectiva sale como `amenities_info`. El rechazo deja el resultado `unconfirmed`, incluso cuando el fixture de error posterior a la aplicación observa el cambio. La solicitud registrada y la aplicación observada se acreditan por separado.
+
+Guardian acreditó 89/89 pruebas en cinco suites. Contra el baseline archivado se verificaron cuatro oráculos diferenciales y una caracterización del error histórico (5/5). Typecheck y `git diff --check` aprobados. SIN, RDA, captura operacional y `USE_MH_FLOW_GRAPH` conservan sus recorridos. La alternativa A acredita conservación offline y deja el veredicto RDA fuera del criterio de aceptación. El avance conserva el estado del roadmap y carece de autorización de migración operacional.
+
+[Auditoría de cajas y rangos acreditados](.runtime-analysis/runtime-map-v1/00-snapshot.md#refresh-focal-vigente--pipeline-graph-create-lateral-01).

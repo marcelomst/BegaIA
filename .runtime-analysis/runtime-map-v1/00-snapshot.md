@@ -2,7 +2,55 @@
 
 # Runtime Map V1 — Snapshot
 
-## Refresh focal vigente — EXP-SIN-RDA-OBSERVATION-BOUNDARY-01
+## Refresh focal vigente — PIPELINE-GRAPH-CREATE-LATERAL-01
+
+```yaml
+hito_id: PIPELINE-GRAPH-CREATE-LATERAL-01
+commit_base: bcc7907474f660f5484c3980bbe186adb8bf3d95
+technical_push: confirmed
+previous_snapshot_commit: 086937b56556814a5bb54513fe89f209a5eac497
+messageHandler_lines: 16098
+previous_messageHandler_lines: 15998
+scanned_file: lib/handlers/messageHandler.ts
+top_level_code_refs_status: fresh
+internal_code_refs_status: needs_refresh
+global_freshness_claim_allowed: false
+functions:
+  preLLM: L6310-L6523
+  bodyLLM: L7816-L15065
+  posLLM: L15560-L15601
+  handleIncomingMessage: L15613-L15615
+  handleIncomingMessageWithPlanner: L15622-L16098
+runtime_boxes_audit:
+  touched:
+    - runtime.messageHandler.handleIncomingMessage
+    - runtime.messageHandler.bodyLLM.turnDecision
+    - runtime.messageHandler.bodyLLM.operationalCorridors.reservation.create
+    - runtime.messageHandler.bodyLLM.operationalCorridors.faqPoliciesAmenities
+    - runtime.messageHandler.bodyLLM.operationalCorridors.graphClassifierPolicy
+    - runtime.messageHandler.persistenceReply
+  reviewed:
+    - runtime.messageHandler.preLLM
+    - runtime.messageHandler.posLLM
+    - runtime.messageHandler.bodyLLM.operationalCorridors.reservation.modify
+    - runtime.messageHandler.bodyLLM.operationalCorridors.reservation.cancel
+    - runtime.messageHandler.bodyLLM.operationalCorridors.availabilityInquiry
+  forbidden_touched: []
+  undeclared_touched: []
+  parity_tests:
+    status: present
+    details:
+      - Variación causal integrada, cuatro oráculos diferenciales y matriz de cardinalidad e incertidumbre del escritor.
+  code_refs_status: needs_refresh
+  runtime_map_refresh_required: true
+  verdict: valid
+```
+
+El refresh acredita los rangos de función. Las referencias internas del slice quedan en `needs_refresh` hasta contar con rangos auditados.
+
+<a id="refresh-focal-vigente--exp-sin-rda-observation-boundary-01"></a>
+
+## Refresh focal histórico — EXP-SIN-RDA-OBSERVATION-BOUNDARY-01
 
 ```yaml
 hito_id: EXP-SIN-RDA-OBSERVATION-BOUNDARY-01

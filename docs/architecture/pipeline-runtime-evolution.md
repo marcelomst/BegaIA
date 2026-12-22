@@ -90,6 +90,14 @@ La ADR concluye que:
 
 Esta decisión reconoce explícitamente el centro de gravedad actual del sistema.
 
+## Autoría decisional experimental del lateral informativo durante Create
+
+`mhFlowGraph.plan` ejecuta la regla compartida `createLateralAdmission` v2 y retorna el plan antes de las fases con efectos. `messageHandler` decide cómo ejecutar el plan y conserva la autoridad sobre KB, failsafe, persistencia y emisión. Los recorridos delegados conservan su política canónica.
+
+FIX02 registra una sola solicitud del patch de categoría si el escritor falla en el lateral admitido con KB aceptada. Conserva la llamada histórica a `agentGraph` y permite el patch distinto de referencia. Un rechazo del escritor deja el resultado `unconfirmed`, incluso si se observa que el patch llegó a aplicarse.
+
+El alcance acreditado es offline y experimental. La alternativa A acredita conservación offline con el veredicto RDA fuera del criterio de aceptación. La migración operacional requiere autorización. [Registro del hito](../../hito_mcp.md#pipeline-graph-create-lateral-01).
+
 ## Conclusión
 
 Begasist evolucionó desde un diseño `graph-centric` hacia un modelo
