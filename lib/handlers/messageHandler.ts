@@ -1,5 +1,12 @@
 
 // Path: /root/begasist/lib/handlers/messageHandler.ts
+import {
+  decideCreateLateral,
+  isPureCreateLateral,
+  type CreateLateralCorrelation,
+  type CreateLateralDecision,
+  type CreateLateralSignals,
+} from "@/lib/handlers/pipeline/createLateralDecision";
 import type { ChannelMessage, ChannelMode } from "@/types/channel";
 import type { Reservation } from "@/lib/mcp/types";
 import { incAutosend } from "@/lib/telemetry/metrics";
@@ -2484,10 +2491,32 @@ async function persistCreateLateralCategoryIfNeeded(
   pre: PreLLMResult,
   rawTurnText: string,
   dominantTurnDomain: ReturnType<typeof detectDominantTurnDomain>,
-  nextCategory: string | null | undefined
+  nextCategory: string | null | undefined,
+  categoryPatchEligible?: boolean,
+  onPatchRequested?: (category: string) => void,
 ): Promise<void> {
   if (!nextCategory) return;
-  if (!isCreateContextActive(pre)) return;
+  if (!(categoryPatchEligible ?? canPersistCanonicalLateralCategory(pre, rawTurnText, dominantTurnDomain))) return;
+  const isLateralCategory =
+    nextCategory === "amenities_info" ||
+    nextCategory === "checkin_info" ||
+    nextCategory === "checkout_info" ||
+    nextCategory === "retrieval_based" ||
+    nextCategory === "cancellation_policy";
+  if (!isLateralCategory) return;
+  onPatchRequested?.(nextCategory);
+  await updateConversationState(pre.msg.hotelId, pre.conversationId, {
+    lastCategory: nextCategory,
+    updatedBy: "ai",
+  } as any);
+}
+
+function canPersistCanonicalLateralCategory(
+  pre: PreLLMResult,
+  rawTurnText: string,
+  dominantTurnDomain: ReturnType<typeof detectDominantTurnDomain>,
+): boolean {
+  if (!isCreateContextActive(pre)) return false;
   const lateralTurnHasReservationData = Boolean(
     extractSlotsFromText(rawTurnText, pre.lang).checkIn ||
     extractSlotsFromText(rawTurnText, pre.lang).checkOut ||
@@ -2498,17 +2527,7 @@ async function persistCreateLateralCategoryIfNeeded(
   );
   const isLateralDominant =
     dominantTurnDomain.dominant === "faq" || dominantTurnDomain.dominant === "policies";
-  const isLateralCategory =
-    nextCategory === "amenities_info" ||
-    nextCategory === "checkin_info" ||
-    nextCategory === "checkout_info" ||
-    nextCategory === "retrieval_based" ||
-    nextCategory === "cancellation_policy";
-  if (!isLateralDominant || !isLateralCategory || lateralTurnHasReservationData) return;
-  await updateConversationState(pre.msg.hotelId, pre.conversationId, {
-    lastCategory: nextCategory,
-    updatedBy: "ai",
-  } as any);
+  return isLateralDominant && !lateralTurnHasReservationData;
 }
 
 function isCreateContextActive(pre: PreLLMResult): boolean {
@@ -2522,25 +2541,26 @@ function isCreateContextActive(pre: PreLLMResult): boolean {
   );
 }
 
+function readCreateLateralReservationData(rawTurnText: string, lang: PreLLMResult["lang"]) {
+  const extracted = extractSlotsFromText(rawTurnText, lang);
+  return {
+    slot: Boolean(extracted.checkIn || extracted.checkOut || extracted.roomType || extracted.numGuests),
+    extractedGuestName: Boolean(extracted.guestName),
+    nameLike: looksLikeName(rawTurnText),
+    orderedDates: Boolean(extractRawOrderedDateRange(rawTurnText)?.checkIn),
+  };
+}
+
 function isPureLateralTurnWhileCreateActive(
   pre: PreLLMResult,
   rawTurnText: string,
   dominantTurnDomain: ReturnType<typeof detectDominantTurnDomain>
 ): boolean {
-  if (!isCreateContextActive(pre)) return false;
-  const extracted = extractSlotsFromText(rawTurnText, pre.lang);
-  const turnHasReservationData = Boolean(
-    extracted.checkIn ||
-    extracted.checkOut ||
-    extracted.roomType ||
-    extracted.numGuests ||
-    extracted.guestName ||
-    looksLikeName(rawTurnText) ||
-    extractRawOrderedDateRange(rawTurnText)?.checkIn
-  );
-  const isLateralDominant =
-    dominantTurnDomain.dominant === "faq" || dominantTurnDomain.dominant === "policies";
-  return isLateralDominant && !turnHasReservationData;
+  return isPureCreateLateral({
+    createContext: isCreateContextActive(pre),
+    dominantDomain: dominantTurnDomain.dominant,
+    reservationData: readCreateLateralReservationData(rawTurnText, pre.lang),
+  });
 }
 
 function buildPureCreateLateralFailsafeReply(
@@ -7780,11 +7800,26 @@ async function revokePendingCancellationAuthorization(pre: PreLLMResult): Promis
 }
 
 // ===== Agent: Orchestrator/Planner (bodyLLM + agentGraph) =====
-async function bodyLLM(pre: PreLLMResult): Promise<any> {
+type CreateLateralComparison = {
+  correlation: CreateLateralCorrelation;
+  plan: (signals: CreateLateralSignals, correlation: CreateLateralCorrelation) => CreateLateralDecision;
+  record: (observation: {
+    decision: CreateLateralDecision;
+    outcome: "kb" | "failsafe" | "delegated";
+    kb: "not_attempted" | "accepted" | "rejected" | "empty" | "unsafe" | "error";
+    category?: string;
+    effectsRequested: { kb: boolean; categoryPatch: boolean };
+    categoryPatchResult: "not_requested" | "acknowledged" | "unconfirmed";
+  }) => void;
+};
+
+async function bodyLLM(pre: PreLLMResult, comparison?: CreateLateralComparison): Promise<any> {
   const labTurn = labC05Turns.get(pre);
   if (labTurn) labTurn.bodyEntered = true;
   debugLog("[bodyLLM] IN", { pre });
   const state = initBodyLLMState(pre);
+  // A rejected writer can have applied its patch. Remember requests for this turn.
+  let admittedKbCategoryRequested: string | undefined;
   let finalText = state.finalText;
   let nextCategory = state.nextCategory;
   let nextSlots = state.nextSlots;
@@ -13519,40 +13554,6 @@ async function bodyLLM(pre: PreLLMResult): Promise<any> {
         const isReservationConfirmFollowup =
           askedToConfirmReservation(pre.lcHistory) &&
           (isPureConfirm(kbUserText) || isPureAffirmative(kbUserText, pre.lang));
-        const pureCreateLateralTurn = isPureLateralTurnWhileCreateActive(pre, kbUserText, dominantTurnDomain);
-        const allowsCrossDomainFocusOverride =
-          !reservationDomainLock.compatible &&
-          (
-            dominantTurnDomain.dominant === "faq" ||
-            dominantTurnDomain.dominant === "policies" ||
-            pureCreateLateralTurn
-          );
-        const hasReservationContext =
-          !allowsCrossDomainFocusOverride &&
-          (
-            pre.inModifyMode ||
-            dominantTurnDomain.dominant === "reservation" ||
-            dominantTurnDomain.dominant === "pricing" ||
-            isRoomTypeFollowup ||
-            isGuestsFollowup ||
-            isGuestNameFollowup ||
-            isAvailabilityVerifyAffirmative ||
-            isReservationConfirmFollowup ||
-            reservationDomainLock.compatible ||
-            isReservationFlowStillActive(pre) ||
-            !!pre.stateForPlaybook?.draft ||
-            !!pre.stateForPlaybook?.confirmedBooking
-          );
-        debugLog("[KB] fastpath check", {
-          hasReservationContext,
-          pureCreateLateralTurn,
-          wantsNearby,
-          isRoomTypeFollowup,
-          isGuestsFollowup,
-          isGuestNameFollowup,
-          isAvailabilityVerifyAffirmative,
-          isReservationConfirmFollowup,
-        });
         if (wantsNearby) {
           debugLog("[KB] skip fast-path for nearby_points_img", { text: kbUserText });
         }
@@ -13627,147 +13628,230 @@ async function bodyLLM(pre: PreLLMResult): Promise<any> {
             return { finalText, nextCategory, nextSlots, needsSupervision, graphResult };
           }
         }
-        if (!hasReservationContext && !wantsNearby && !looksEventIntent && !looksTransactionalPricing) {
-          let pureCreateLateralKbResolved = false;
-          if (skipKbFastpath) {
-            debugLog("[KB] skip fast-path for events followup", { text: kbUserText });
-          } else {
-            try {
-              const kbPrecedence = resolveKbFastpathPrecedence({
-                query: kbUserText,
-                lang: pre.lang,
-                channel: pre.msg.channel,
-                hotelId: pre.msg.hotelId,
-                hasRoomImages: await hotelHasRenderableRoomInventoryVisuals(pre),
-                hasReservationContext,
-                transactionalIntent: looksTransactionalPricing ? { kind: "create", confidence: 0.7 } : null,
-              });
-              if (kbPrecedence?.promptKey === "room_info_img" && !kbPrecedence.defersToRuntimeAction) {
-                const richResolved = await runKbPrecedenceRichPath(pre, kbPrecedence.promptKey);
-                if (richResolved) {
-                  finalText = richResolved.finalText;
-                  nextCategory = richResolved.nextCategory;
-                  nextSlots = pre.currSlots;
-                  graphResult = richResolved.graphResult;
-                  explicitRich = richResolved.rich;
-                  emitRoutingDecision(pre.msg, {
-                    decision_layer: "bodyLLM",
-                    route_source: "kb_precedence_policy",
-                    route_match: kbPrecedence.reason,
-                    early_return: true,
-                    used_llm_classifier: false,
-                    classifier_source: "heuristic",
-                    final_category: nextCategory,
-                    final_prompt_key: kbPrecedence.promptKey,
-                  });
-                  return { finalText, nextCategory, nextSlots, needsSupervision, graphResult, rich: explicitRich };
-                }
-              }
-              const conversationHistory = getExplicitRecallHistory(pre.lcHistory, kbUserText);
-              const kb = await answerWithKnowledge({
-                question: kbUserText,
-                hotelId: pre.msg.hotelId,
-                desiredLang: pre.lang,
-                ...(conversationHistory ? { conversationHistory } : {}),
-                ...(kbPrecedence && !kbPrecedence.defersToRuntimeAction
-                  ? { override: { category: kbPrecedence.category, promptKey: kbPrecedence.promptKey } }
-                  : {}),
-              });
-
-              const cat = kb.category;
-              const safeCat = isSafeAutosendCategory(cat);
-              const text = kb.answer?.trim();
-
-              // Usamos sólo si:
-              // - ok = true
-              // - respuesta de texto no vacía
-              // - categoría "segura" (retrieval / info hotel)
-              if (kb.ok && safeCat && text) {
-                pureCreateLateralKbResolved = true;
-                debugLog("[KB] fastpath return", { ok: kb.ok, safeCat, hasText: Boolean(text) });
-                finalText = text;
-                nextCategory = cat || "retrieval_based";
-                nextSlots = pre.currSlots; // KB no toca slots de reserva
-                const kbFocus = getConversationFocus(pre.st);
-                const kbTurnHasReservationData = Boolean(
-                  extractSlotsFromText(kbUserText, pre.lang).checkIn ||
-                  extractSlotsFromText(kbUserText, pre.lang).checkOut ||
-                  extractSlotsFromText(kbUserText, pre.lang).roomType ||
-                  extractSlotsFromText(kbUserText, pre.lang).numGuests ||
-                  looksLikeName(kbUserText) ||
-                  extractRawOrderedDateRange(kbUserText)?.checkIn
-                );
-                if (
-                  shouldAppendFocusContinuation(pre, kbFocus, {
-                    isLateralTurn:
-                      nextCategory === "amenities_info" ||
-                      nextCategory === "checkin_info" ||
-                      nextCategory === "checkout_info" ||
-                      nextCategory === "billing" ||
-                      nextCategory === "support",
-                    turnHasReservationData: kbTurnHasReservationData,
-                  })
-                ) {
-                  const continuation = buildFocusContinuationPrompt(pre, kbFocus, nextSlots);
-                  if (continuation) {
-                    finalText = `${String(finalText || "").trim()} ${continuation}`.trim();
-                  }
-                }
-                await persistCreateLateralCategoryIfNeeded(pre, kbUserText, dominantTurnDomain, nextCategory);
-
-                graphResult = {
-                  ...(kb.debug || {}),
-                  category: cat,
-                  promptKey: kb.promptKey || null,
-                  source: "knowledgeBaseAgent",
-                  contentTitle: kb.contentTitle,
-                  contentBody: kb.contentBody,
-                  retrieved: kb.retrieved,
-                };
-
-                // Atajo: no llamamos agentGraph si el KB ya resolvió bien
+        const failsafeReply = buildPureCreateLateralFailsafeReply(pre.lang, kbUserText);
+        const effectsRequested = { kb: false, categoryPatch: false };
+        let categoryPatchResult: Parameters<CreateLateralComparison["record"]>[0]["categoryPatchResult"] = "not_requested";
+        let kbOutcome: Parameters<CreateLateralComparison["record"]>[0]["kb"] = "not_attempted";
+        const allowsCrossDomainFocusOverride =
+          !reservationDomainLock.compatible &&
+          (
+            dominantTurnDomain.dominant === "faq" ||
+            dominantTurnDomain.dominant === "policies"
+          );
+        const hasReservationContext =
+          !allowsCrossDomainFocusOverride &&
+          (
+            pre.inModifyMode ||
+            dominantTurnDomain.dominant === "reservation" ||
+            dominantTurnDomain.dominant === "pricing" ||
+            isRoomTypeFollowup ||
+            isGuestsFollowup ||
+            isGuestNameFollowup ||
+            isAvailabilityVerifyAffirmative ||
+            isReservationConfirmFollowup ||
+            reservationDomainLock.compatible ||
+            isReservationFlowStillActive(pre) ||
+            !!pre.stateForPlaybook?.draft ||
+            !!pre.stateForPlaybook?.confirmedBooking
+          );
+        debugLog("[KB] fastpath check", {
+          hasReservationContext,
+          wantsNearby,
+          isRoomTypeFollowup,
+          isGuestsFollowup,
+          isGuestNameFollowup,
+          isAvailabilityVerifyAffirmative,
+          isReservationConfirmFollowup,
+        });
+        const canonicalCorridor = !hasReservationContext && !wantsNearby && !looksEventIntent && !looksTransactionalPricing;
+        const canonicalKb = canonicalCorridor && !skipKbFastpath;
+        let kbPrecedence: ReturnType<typeof resolveKbFastpathPrecedence> = null;
+        let kbPreparationFailed = false;
+        if (canonicalKb) {
+          try {
+            kbPrecedence = resolveKbFastpathPrecedence({
+              query: kbUserText,
+              lang: pre.lang,
+              channel: pre.msg.channel,
+              hotelId: pre.msg.hotelId,
+              hasRoomImages: await hotelHasRenderableRoomInventoryVisuals(pre),
+              hasReservationContext,
+              transactionalIntent: looksTransactionalPricing ? { kind: "create", confidence: 0.7 } : null,
+            });
+            if (kbPrecedence?.promptKey === "room_info_img" && !kbPrecedence.defersToRuntimeAction) {
+              const richResolved = await runKbPrecedenceRichPath(pre, kbPrecedence.promptKey);
+              if (richResolved) {
+                finalText = richResolved.finalText;
+                nextCategory = richResolved.nextCategory;
+                nextSlots = pre.currSlots;
+                graphResult = richResolved.graphResult;
+                explicitRich = richResolved.rich;
                 emitRoutingDecision(pre.msg, {
                   decision_layer: "bodyLLM",
-                  route_source: "knowledgeBaseAgent",
-                  route_match: "safe_kb_fastpath",
+                  route_source: "kb_precedence_policy",
+                  route_match: kbPrecedence.reason,
                   early_return: true,
                   used_llm_classifier: false,
                   classifier_source: "heuristic",
                   final_category: nextCategory,
-                  final_prompt_key: kb.promptKey || null,
+                  final_prompt_key: kbPrecedence.promptKey,
                 });
-                return { finalText, nextCategory, nextSlots, needsSupervision, graphResult };
+                return { finalText, nextCategory, nextSlots, needsSupervision, graphResult, rich: explicitRich };
               }
-            } catch (e) {
-              console.warn("[KB] answerWithKnowledge error, sigo con agentGraph:", (e as any)?.message || e);
             }
+          } catch (error) {
+            kbPreparationFailed = true;
+            kbOutcome = "error";
+            console.warn("[KB] answerWithKnowledge error, sigo con agentGraph:", (error as any)?.message || error);
           }
-          if (pureCreateLateralTurn && !pureCreateLateralKbResolved) {
-            const failsafeReply = buildPureCreateLateralFailsafeReply(pre.lang, kbUserText);
-            if (failsafeReply) {
-              finalText = failsafeReply.text;
-              nextCategory = failsafeReply.category;
-              nextSlots = pre.currSlots;
-              await persistCreateLateralCategoryIfNeeded(pre, kbUserText, dominantTurnDomain, nextCategory);
+        } else if (canonicalCorridor) {
+          debugLog("[KB] skip fast-path for events followup", { text: kbUserText });
+        }
+
+        const signals: CreateLateralSignals = {
+          createContext: isCreateContextActive(pre),
+          activeCreateFlow,
+          focus: currentFocus?.subFlow ?? null,
+          missingField: nextCreateMissingField,
+          dominantDomain: dominantTurnDomain.dominant,
+          reservationData: readCreateLateralReservationData(kbUserText, pre.lang),
+          lockCompatible: reservationDomainLock.compatible,
+          exclusions: {
+            modify: pre.inModifyMode,
+            nearby: wantsNearby,
+            event: looksEventIntent,
+            pricing: looksTransactionalPricing,
+            eventFollowup: skipKbFastpath,
+            visual: hasPhotoSignal || kbPrecedence?.promptKey === "room_info_img",
+          },
+          failsafeCategory: failsafeReply?.category ?? null,
+        };
+        const lateralDecision = comparison
+          ? comparison.plan(signals, comparison.correlation)
+          : decideCreateLateral(signals, "handler.inlineKb");
+        const recordLateral = (outcome: Parameters<CreateLateralComparison["record"]>[0]["outcome"], category?: string) => {
+          comparison?.record({ decision: lateralDecision, outcome, kb: kbOutcome, category, effectsRequested, categoryPatchResult });
+        };
+        const markCategoryPatchRequested = () => {
+          effectsRequested.categoryPatch = true;
+          categoryPatchResult = "unconfirmed";
+        };
+        const useLateralPlan = lateralDecision.kind === "informational_lateral";
+        const shouldQueryKb = lateralDecision.kb === "canonical" ? canonicalKb : true;
+        if (shouldQueryKb && !kbPreparationFailed) {
+          try {
+            const conversationHistory = getExplicitRecallHistory(pre.lcHistory, kbUserText);
+            effectsRequested.kb = true;
+            const kb = await answerWithKnowledge({
+              question: kbUserText,
+              hotelId: pre.msg.hotelId,
+              desiredLang: pre.lang,
+              ...(conversationHistory ? { conversationHistory } : {}),
+              ...(kbPrecedence && !kbPrecedence.defersToRuntimeAction
+                ? { override: { category: kbPrecedence.category, promptKey: kbPrecedence.promptKey } }
+                : {}),
+            });
+
+            const cat = kb.category;
+            const safeCat = isSafeAutosendCategory(cat);
+            const text = kb.answer?.trim();
+            kbOutcome = !kb.ok ? "rejected" : !text ? "empty" : !safeCat ? "unsafe" : "accepted";
+
+            // Usamos sólo si:
+            // - ok = true
+            // - respuesta de texto no vacía
+            // - categoría "segura" (retrieval / info hotel)
+            if (kb.ok && safeCat && text) {
+              debugLog("[KB] fastpath return", { ok: kb.ok, safeCat, hasText: Boolean(text) });
+              finalText = text;
+              nextCategory = cat || "retrieval_based";
+              nextSlots = pre.currSlots; // KB no toca slots de reserva
+              const kbFocus = getConversationFocus(pre.st);
+              const { slot, nameLike, orderedDates } = signals.reservationData;
+              if (
+                !useLateralPlan && shouldAppendFocusContinuation(pre, kbFocus, {
+                  isLateralTurn:
+                    nextCategory === "amenities_info" ||
+                    nextCategory === "checkin_info" ||
+                    nextCategory === "checkout_info" ||
+                    nextCategory === "billing" ||
+                    nextCategory === "support",
+                  turnHasReservationData: slot || nameLike || orderedDates,
+                })
+              ) {
+                const continuation = buildFocusContinuationPrompt(pre, kbFocus, nextSlots);
+                if (continuation) {
+                  finalText = `${String(finalText || "").trim()} ${continuation}`.trim();
+                }
+              }
+              await persistCreateLateralCategoryIfNeeded(
+                pre, kbUserText, dominantTurnDomain, nextCategory, lateralDecision.categoryPatchEligible, (requestedCategory) => {
+                  markCategoryPatchRequested();
+                  if (useLateralPlan) admittedKbCategoryRequested = requestedCategory;
+                },
+              );
+              if (effectsRequested.categoryPatch) categoryPatchResult = "acknowledged";
+
               graphResult = {
-                ...(graphResult || {}),
-                source: "create_lateral_failsafe",
-                category: nextCategory,
+                ...(kb.debug || {}),
+                category: cat,
+                promptKey: kb.promptKey || null,
+                source: "knowledgeBaseAgent",
+                contentTitle: kb.contentTitle,
+                contentBody: kb.contentBody,
+                retrieved: kb.retrieved,
               };
+
+              // Atajo: no llamamos agentGraph si el KB ya resolvió bien
               emitRoutingDecision(pre.msg, {
                 decision_layer: "bodyLLM",
-                route_source: "create_lateral_failsafe",
-                route_match: "pure_create_lateral_after_kb_miss",
+                route_source: "knowledgeBaseAgent",
+                route_match: "safe_kb_fastpath",
                 early_return: true,
                 used_llm_classifier: false,
-                classifier_source: "fallback",
+                classifier_source: "heuristic",
                 final_category: nextCategory,
-                final_prompt_key: null,
+                final_prompt_key: kb.promptKey || null,
               });
+              recordLateral("kb", nextCategory);
               return { finalText, nextCategory, nextSlots, needsSupervision, graphResult };
             }
+          } catch (e) {
+            if (kbOutcome !== "accepted") kbOutcome = "error";
+            console.warn("[KB] answerWithKnowledge error, sigo con agentGraph:", (e as any)?.message || e);
           }
         }
+
+        const useFailsafe = lateralDecision.onKbMiss === "failsafe" ||
+          (canonicalCorridor && lateralDecision.onKbMiss === "canonical_failsafe");
+        if (kbOutcome !== "accepted" && useFailsafe && failsafeReply) {
+          finalText = failsafeReply.text;
+          nextCategory = failsafeReply.category;
+          nextSlots = pre.currSlots;
+          await persistCreateLateralCategoryIfNeeded(
+            pre, kbUserText, dominantTurnDomain, nextCategory, lateralDecision.categoryPatchEligible, markCategoryPatchRequested,
+          );
+          if (effectsRequested.categoryPatch) categoryPatchResult = "acknowledged";
+          graphResult = {
+            ...(graphResult || {}),
+            source: "create_lateral_failsafe",
+            category: nextCategory,
+          };
+          emitRoutingDecision(pre.msg, {
+            decision_layer: "bodyLLM",
+            route_source: "create_lateral_failsafe",
+            route_match: "pure_create_lateral_after_kb_miss",
+            early_return: true,
+            used_llm_classifier: false,
+            classifier_source: "fallback",
+            final_category: nextCategory,
+            final_prompt_key: null,
+          });
+          recordLateral("failsafe", nextCategory);
+          return { finalText, nextCategory, nextSlots, needsSupervision, graphResult };
+        }
+
+        recordLateral("delegated");
 
         // Frontera 3: graph path / razonamiento semántico principal
         // Enriquecer el SystemMessage con el estado de slots y reserva
@@ -13983,7 +14067,9 @@ async function bodyLLM(pre: PreLLMResult): Promise<any> {
       } as any);
     }
   }
-  await persistCreateLateralCategoryIfNeeded(pre, rawTurnText, dominantTurnDomain, nextCategory);
+  if (!admittedKbCategoryRequested || nextCategory !== admittedKbCategoryRequested) {
+    await persistCreateLateralCategoryIfNeeded(pre, rawTurnText, dominantTurnDomain, nextCategory);
+  }
   // Post-procesamiento: si seguimos en modo modificación y la respuesta sugiere "contactar al hotel", reorientar a guía de modificación
   if (pre.inModifyMode) {
     // 1) Si el modelo intenta derivar al hotel, forzamos guía de modificación
@@ -15516,15 +15602,27 @@ async function posLLM(pre: PreLLMResult, body: any): Promise<{ verdictInfo: any;
 
 // (SupervisorDecision and OutputFormatter helpers moved to /lib/agents)
 
-export async function handleIncomingMessage(
+type IncomingMessageOptions = {
+  sendReply?: (reply: string) => Promise<void>;
+  mode?: ChannelMode;
+  skipPersistIncoming?: boolean;
+  onlyBodyLLM?: boolean;
+  preLLMInput?: PreLLMResult;
+};
+
+export async function handleIncomingMessage(msg: ChannelMessage, options?: IncomingMessageOptions): Promise<void> {
+  return handleIncomingMessageWithPlanner(msg, options);
+}
+
+/** Internal composition for the offline comparator. */
+export function composeCreateLateralComparison(comparison: CreateLateralComparison): typeof handleIncomingMessage {
+  return (msg, options) => handleIncomingMessageWithPlanner(msg, options, comparison);
+}
+
+async function handleIncomingMessageWithPlanner(
   msg: ChannelMessage,
-  options?: {
-    sendReply?: (reply: string) => Promise<void>;
-    mode?: ChannelMode;
-    skipPersistIncoming?: boolean;
-    onlyBodyLLM?: boolean;
-    preLLMInput?: PreLLMResult;
-  }
+  options?: IncomingMessageOptions,
+  comparison?: CreateLateralComparison,
 ): Promise<void> {
   const createDraftRevision = Object.freeze<CreateDraftRevision>({
     startedAt: safeNowISO(),
@@ -15652,7 +15750,9 @@ export async function handleIncomingMessage(
     if (process.env.DEBUG_ROUTING === "1") {
       debugLog("[mh][branch]", { GRAPH_ENABLED, ORCH_ENABLED, skipPrePos });
     }
-    if (GRAPH_ENABLED) {
+    if (comparison) {
+      body = await bodyLLM(pre, comparison);
+    } else if (GRAPH_ENABLED) {
       try { if (IS_TEST) debugLog('[mh][branch] GRAPH_ENABLED=true → invoking orchestratorProxy'); } catch { }
       // Camino nuevo: delegamos a grafo que incluye orquestación.
       const { runOrchestratorProxy } = await import("@/lib/agents/orchestratorAgent");

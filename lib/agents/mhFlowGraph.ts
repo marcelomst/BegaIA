@@ -14,6 +14,7 @@ import { decideSupervisorStatus } from "./supervisorAgent";
 import { updateConversationState } from "./stateUpdaterAgent";
 import { buildPendingNotice } from "./outputFormatterAgent";
 import { runAuditAdvisory } from "./auditAgent";
+import { decideCreateLateral, type CreateLateralCorrelation, type CreateLateralDecision, type CreateLateralSignals } from "@/lib/handlers/pipeline/createLateralDecision";
 
 export type ConversationFlowState = {
     rawInput: {
@@ -51,7 +52,26 @@ export type ConversationFlowState = {
 
 function nowMs() { return Date.now(); }
 
-export async function runMhFlowGraph(initial: ConversationFlowState): Promise<ConversationFlowState> {
+type CreateLateralPlanInput = {
+    phase: "createLateralPlan";
+    signals: CreateLateralSignals;
+    correlation: CreateLateralCorrelation;
+};
+
+export function runMhFlowGraphCreateLateralPlan(signals: CreateLateralSignals, correlation: CreateLateralCorrelation) {
+    return runMhFlowGraph({ phase: "createLateralPlan", signals, correlation });
+}
+
+export function runMhFlowGraph(initial: ConversationFlowState): Promise<ConversationFlowState>;
+export function runMhFlowGraph(initial: CreateLateralPlanInput): CreateLateralDecision;
+export function runMhFlowGraph(initial: ConversationFlowState | CreateLateralPlanInput) {
+    if ("phase" in initial) {
+        return decideCreateLateral(initial.signals, "mhFlowGraph.plan", initial.correlation);
+    }
+    return runFullMhFlowGraph(initial);
+}
+
+async function runFullMhFlowGraph(initial: ConversationFlowState): Promise<ConversationFlowState> {
     const t0 = nowMs();
     const state: ConversationFlowState = { ...initial, meta: { ...initial.meta, timings: initial.meta.timings || {} } };
 
