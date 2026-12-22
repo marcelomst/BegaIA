@@ -15,7 +15,32 @@ Su objetivo es consolidar la evidencia actual del runtime para que los niveles p
 
 ---
 
-## Refresh focal vigente — PIPELINE-GRAPH-CREATE-LATERAL-01
+## Refresh focal vigente — LAB-SIN-RDA-04-PREP
+
+```yaml
+hito_id: LAB-SIN-RDA-04-PREP
+commit_base: 63c6f8927572f98c55b98021d8fd5212fe9480ad
+technical_push: confirmed
+previous_snapshot_commit: bcc7907474f660f5484c3980bbe186adb8bf3d95
+messageHandler_lines: 16142
+previous_messageHandler_lines: 16098
+scanned_file: lib/handlers/messageHandler.ts
+top_level_code_refs_status: fresh
+internal_code_refs_status: needs_refresh
+global_freshness_claim_allowed: false
+functions:
+  preLLM: L6310-L6523
+  bodyLLM: L7816-L15070
+  posLLM: L15565-L15606
+  handleIncomingMessage: L15618-L15620
+  handleIncomingMessageWithPlanner: L15663-L16142
+```
+
+Guardian acreditó el control y el experimento FIX02 T0–T2 en Web. En T1 verificó la autoría del plan, la confirmación del escritor y la categoría observada en Astra. T2 retomó Create y conservó el borrador. Técnico informó 139/139 pruebas offline. [Scan y auditoría de cajas](00-snapshot.md#refresh-focal-vigente--lab-sin-rda-04-prep).
+
+<a id="refresh-focal-vigente--pipeline-graph-create-lateral-01"></a>
+
+## Refresh focal histórico — PIPELINE-GRAPH-CREATE-LATERAL-01
 
 ```yaml
 hito_id: PIPELINE-GRAPH-CREATE-LATERAL-01

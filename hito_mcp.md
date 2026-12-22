@@ -19515,3 +19515,23 @@ AGPT autorizó la divergencia de cardinalidad. Si el escritor falla antes de apl
 Guardian acreditó 89/89 pruebas en cinco suites. Contra el baseline archivado se verificaron cuatro oráculos diferenciales y una caracterización del error histórico (5/5). Typecheck y `git diff --check` aprobados. SIN, RDA, captura operacional y `USE_MH_FLOW_GRAPH` conservan sus recorridos. La alternativa A acredita conservación offline y deja el veredicto RDA fuera del criterio de aceptación. El avance conserva el estado del roadmap y carece de autorización de migración operacional.
 
 [Auditoría de cajas y rangos acreditados](.runtime-analysis/runtime-map-v1/00-snapshot.md#refresh-focal-vigente--pipeline-graph-create-lateral-01).
+
+---
+
+### LAB-SIN-RDA-04-PREP
+
+- Clasificación del cambio: `existing_repo_change`. Clasificación documental: `hito_plus_evolucion`.
+- Commit técnico: `63c6f8927572f98c55b98021d8fd5212fe9480ad`. Push confirmado en `origin/main` (`refs/heads/main`).
+- Gate Guardian: `valid`. Canonicidad: `mantiene`. `mhFlowGraph.plan` decide la admisión lateral focal y `messageHandler` conserva la ejecución de los efectos.
+
+El selector experimental está apagado por defecto. Su alcance es un turno Web identificado por hotel, conversación e ID de mensaje. FIX01 conserva el recorrido canónico ante un fallo de importación. FIX02 emite la evidencia decisional sanitizada como un objeto JSON completo en una línea.
+
+Guardian acreditó el control y el experimento FIX02 en Developer. En T0 se solicitó `roomType`, en T1 la respuesta informativa sobre Wi-Fi salió por `create_lateral_failsafe` y en T2 se retomó Create con `roomType` pendiente. El evento de T1 acreditó `mhFlowGraph.plan` y 17 condiciones evaluadas. KB devolvió `unsafe`. Se solicitó el patch de categoría, el escritor reportó `acknowledged` y Astra confirmó `amenities_info`.
+
+En T2 el estado volvió a `reservation` con foco Create y borrador `collecting`. Se conservaron fechas, cantidad de huéspedes e idioma. `createDraftRevision` siguió ausente. Hubo cero altas de reservas para el hotel de prueba en las ventanas verificadas. El selector focal y `USE_MH_FLOW_GRAPH` quedaron apagados al finalizar.
+
+Técnico informó 139/139 pruebas offline. Guardian revisó la cobertura, verificó `git diff --check` y contrastó el estado persistido con la evidencia privada. La huella del artefacto coincidió con la aportada. El evento completo se observó en Docker durante T1 y estuvo ausente de `debug/log.txt`.
+
+La acreditación conserva las fronteras de SIN, RDA y `USE_MH_FLOW_GRAPH`. La activación operacional queda fuera del alcance y ENV-02 a ENV-06 siguen en pausa.
+
+[Auditoría de cajas y rangos acreditados](.runtime-analysis/runtime-map-v1/00-snapshot.md#refresh-focal-vigente--lab-sin-rda-04-prep).

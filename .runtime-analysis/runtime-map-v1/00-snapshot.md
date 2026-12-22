@@ -2,7 +2,53 @@
 
 # Runtime Map V1 — Snapshot
 
-## Refresh focal vigente — PIPELINE-GRAPH-CREATE-LATERAL-01
+## Refresh focal vigente — LAB-SIN-RDA-04-PREP
+
+```yaml
+hito_id: LAB-SIN-RDA-04-PREP
+commit_base: 63c6f8927572f98c55b98021d8fd5212fe9480ad
+technical_push: confirmed
+previous_snapshot_commit: bcc7907474f660f5484c3980bbe186adb8bf3d95
+messageHandler_lines: 16142
+previous_messageHandler_lines: 16098
+scanned_file: lib/handlers/messageHandler.ts
+top_level_code_refs_status: fresh
+internal_code_refs_status: needs_refresh
+global_freshness_claim_allowed: false
+functions:
+  preLLM: L6310-L6523
+  bodyLLM: L7816-L15070
+  posLLM: L15565-L15606
+  handleIncomingMessage: L15618-L15620
+  handleIncomingMessageWithPlanner: L15663-L16142
+runtime_boxes_audit:
+  touched:
+    - runtime.messageHandler.handleIncomingMessage
+    - runtime.messageHandler.bodyLLM.turnDecision
+  reviewed:
+    - runtime.messageHandler.bodyLLM.operationalCorridors.reservation.create
+    - runtime.messageHandler.bodyLLM.operationalCorridors.faqPoliciesAmenities
+    - runtime.messageHandler.persistenceReply
+    - runtime.messageHandler.bodyLLM.operationalCorridors.reservation.modify
+    - runtime.messageHandler.bodyLLM.operationalCorridors.reservation.cancel
+    - runtime.messageHandler.bodyLLM.operationalCorridors.reservation.snapshot
+  forbidden_touched: []
+  undeclared_touched: []
+  parity_tests:
+    status: present
+    details:
+      - Aislamiento, repetición concurrente, fallo de importación, evidencia JSON y cardinalidad del escritor.
+      - Paridad Web T0–T2 de control y experimento FIX02.
+  code_refs_status: needs_refresh
+  runtime_map_refresh_required: true
+  verdict: valid
+```
+
+El scan acredita cinco rangos de función. Las referencias internas quedan en `needs_refresh`.
+
+<a id="refresh-focal-vigente--pipeline-graph-create-lateral-01"></a>
+
+## Refresh focal histórico — PIPELINE-GRAPH-CREATE-LATERAL-01
 
 ```yaml
 hito_id: PIPELINE-GRAPH-CREATE-LATERAL-01
