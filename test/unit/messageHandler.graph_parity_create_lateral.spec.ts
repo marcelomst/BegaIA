@@ -78,7 +78,10 @@ vi.mock("@/lib/prompts", () => ({
   curatedPrompts: {},
 }));
 vi.mock("@/lib/web/eventBus", () => ({ emitToConversation: vi.fn(() => {}) }));
-vi.mock("@/lib/utils/debugLog", () => ({ debugLog: vi.fn() }));
+vi.mock("@/lib/utils/debugLog", async (importOriginal) => {
+  const { sanitizeForLogging } = await importOriginal<typeof import("@/lib/utils/debugLog")>();
+  return { debugLog: vi.fn(), sanitizeForLogging };
+});
 vi.mock("@/lib/agents/knowledgeBaseAgent", () => ({
   answerWithKnowledge: vi.fn(async ({ question }: any) => {
     const text = String(question || "").toLowerCase();
@@ -684,4 +687,237 @@ describe("FIX02 category writer cardinality", () => {
     expect(run.categoryApplications).toBe(1);
     expect(run.graphCalls).toBe(1);
   });
+});
+
+describe("server-selected Web turn", () => {
+  let selectedSequence = 0;
+  const evidencePrefix = "[lab-create-lateral] ";
+
+  function evidenceLines(logCalls: unknown[][]) {
+    return logCalls.flatMap(([line]) => typeof line === "string" && line.startsWith(evidencePrefix) ? [line] : []);
+  }
+
+  function readEvidence(logCalls: unknown[][]) {
+    const lines = evidenceLines(logCalls);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).not.toMatch(/[\r\n]/);
+    return JSON.parse(lines[0].slice(evidencePrefix.length)) as Observation & { hotelId: string };
+  }
+
+  function authorizeTurn(content: string) {
+    const turn = msg(content, "offline-selected");
+    const id = "guest:" + createHash("sha256").update(String(++selectedSequence)).digest("hex");
+    vi.stubEnv("LAB_CREATE_LATERAL_ENABLED", "1");
+    vi.stubEnv("LAB_CREATE_LATERAL_HOTEL_ID", turn.hotelId);
+    vi.stubEnv("LAB_CREATE_LATERAL_CONVERSATION_ID", turn.conversationId);
+    vi.stubEnv("LAB_CREATE_LATERAL_MESSAGE_ID", id);
+    return { ...turn, messageId: id, sourceMsgId: id, sourceProvider: "web", direction: "in" as const, role: "user" as const };
+  }
+
+  const graphEvaluations = () => vi.mocked(decideCreateLateral).mock.calls
+    .filter(([, point]) => point === "mhFlowGraph.plan");
+
+  beforeEach(() => {
+    currentState = null;
+  });
+
+  it.each(["off", "channel", "hotel", "conversation", "message", "source", "provider", "direction"] as const)(
+    "isolates the selected turn from %s", async (dimension) => {
+      const incoming = authorizeTurn("¿El wifi está incluido?");
+      if (dimension === "off") vi.stubEnv("LAB_CREATE_LATERAL_ENABLED", "");
+      const mismatch = {
+        channel: { channel: "email" as const },
+        hotel: { hotelId: "other-hotel" },
+        conversation: { conversationId: "other-conversation" },
+        message: { messageId: "another-message" },
+        source: { sourceMsgId: undefined },
+        provider: { sourceProvider: undefined },
+        direction: { direction: "out" as const },
+        off: {},
+      }[dimension];
+      await handleIncomingMessage({ ...incoming, ...mismatch }, { mode: "automatic", sendReply: async () => {} });
+      expect(graphEvaluations()).toHaveLength(0);
+    },
+  );
+
+  it("runs the canonical turn once when the experimental module import rejects", async () => {
+    const incoming = authorizeTurn("¿El wifi está incluido?");
+    const sendReply = vi.fn(async () => {});
+    const options = { mode: "automatic" as const, sendReply };
+    vi.stubEnv("LAB_CREATE_LATERAL_ENABLED", "0");
+    await handleIncomingMessage(msg("quiero reservar del 1 al 5 de mayo de 2027 para 2 personas", incoming.conversationId), options);
+    const draft = structuredClone(currentState);
+
+    async function runTurn() {
+      currentState = structuredClone(draft);
+      vi.clearAllMocks();
+      await handleIncomingMessage({ ...incoming }, options);
+      expect(decideCreateLateral).toHaveBeenCalledTimes(1);
+      expect(decideCreateLateral).toHaveBeenCalledWith(expect.anything(), "handler.inlineKb");
+      expect(answerWithKnowledge).toHaveBeenCalledTimes(1);
+      expect(updateConversationState).toHaveBeenCalledTimes(1);
+      expect(upsertConvState).not.toHaveBeenCalled();
+      expect(agentGraph.invoke).not.toHaveBeenCalled();
+      expect(saveChannelMessageToAstra).toHaveBeenCalledTimes(2);
+      const [[inbound], [outbound]] = vi.mocked(saveChannelMessageToAstra).mock.calls;
+      expect(inbound.messageId).toBe(incoming.messageId);
+      expect(outbound).toMatchObject({ role: "ai", content: "Sí, hay wifi incluido.", status: "sent" });
+      expect(sendReply).toHaveBeenCalledExactlyOnceWith(outbound.content);
+      const { messageId: _outboundId, ...persistedReply } = outbound;
+      return {
+        inbound,
+        persistedReply,
+        state: structuredClone(currentState),
+        stateWrites: structuredClone(vi.mocked(updateConversationState).mock.calls),
+        emissions: [...sendReply.mock.calls],
+      };
+    }
+
+    const canonical = await runTurn();
+    vi.stubEnv("LAB_CREATE_LATERAL_ENABLED", "1");
+    const rejectImport = vi.fn(async () => { throw new Error("offline experimental module load failure"); });
+    vi.doMock("@/lib/agents/mhFlowGraph", rejectImport);
+    const log = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      expect(await runTurn()).toEqual(canonical);
+      expect(rejectImport).toHaveBeenCalledTimes(1);
+      expect(graphEvaluations()).toHaveLength(0);
+      expect(evidenceLines(log.mock.calls)).toHaveLength(0);
+    } finally {
+      log.mockRestore();
+      vi.doUnmock("@/lib/agents/mhFlowGraph");
+    }
+  });
+
+  it("preserves canonical delegation when the selected plan does not cover a KB miss", async () => {
+    const incoming = authorizeTurn("¿Tienen opciones sin gluten en el desayuno?");
+    const options = { mode: "automatic" as const, sendReply: vi.fn(async () => {}) };
+    await handleIncomingMessage(msg("quiero reservar del 1 al 5 de mayo de 2027 para 2 personas", incoming.conversationId), options);
+    const slots = structuredClone(currentState.reservationSlots);
+    vi.clearAllMocks();
+    applyKnowledgeFixture("breakfastMiss");
+    const log = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      await handleIncomingMessage(incoming, options);
+      expect(graphEvaluations()).toHaveLength(1);
+      expect(readEvidence(log.mock.calls)).toMatchObject({
+        outcome: "delegated",
+        decision: expect.objectContaining({ kind: "delegate" }),
+        kb: "rejected",
+      });
+      expect(agentGraph.invoke).toHaveBeenCalledTimes(1);
+      expect(lastReply(options.sendReply)).toBe("Recepción puede confirmar las opciones de desayuno.");
+      expect(currentState.reservationSlots).toEqual(slots);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("claims the identity at the decision boundary and deduplicates concurrent replays", async () => {
+    const incoming = authorizeTurn("¿El wifi está incluido?");
+    const options = { mode: "automatic" as const, sendReply: vi.fn(async () => {}) };
+    const log = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      await handleIncomingMessage({ ...incoming, content: "¿A qué hora es el check-out?" }, options);
+      expect(graphEvaluations()).toHaveLength(0);
+      await Promise.all([handleIncomingMessage(incoming, options), handleIncomingMessage(incoming, options)]);
+      expect(graphEvaluations()).toHaveLength(1);
+      expect(log).toHaveBeenCalledTimes(1);
+      const evidence = readEvidence(log.mock.calls);
+      expect(evidence).toMatchObject({
+        hotelId: incoming.hotelId,
+        decision: expect.objectContaining({ evidence: expect.objectContaining({
+          turn: incoming.messageId, object: incoming.conversationId, executionPoint: "mhFlowGraph.plan",
+        }) }),
+      });
+      const planIndex = vi.mocked(decideCreateLateral).mock.calls.findIndex(([, point]) => point === "mhFlowGraph.plan");
+      expect(evidence.decision).toStrictEqual(vi.mocked(decideCreateLateral).mock.results[planIndex].value);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("recovers the complete nested decision from a single JSON log line", async () => {
+    const incoming = authorizeTurn("¿El wifi está incluido?");
+    const options = { mode: "automatic" as const, sendReply: vi.fn(async () => {}) };
+    await handleIncomingMessage(msg("quiero reservar del 1 al 5 de mayo de 2027 para 2 personas", incoming.conversationId), options);
+    vi.clearAllMocks();
+    const log = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      await handleIncomingMessage({ ...incoming, meta: { authorization: "Bearer offline-private-fixture" } }, options);
+      expect(decideCreateLateral).toHaveBeenCalledTimes(1);
+      expect(graphEvaluations()).toHaveLength(1);
+      expect(log).toHaveBeenCalledTimes(1);
+      expect(log.mock.calls[0]).toHaveLength(1);
+      expect(evidenceLines(log.mock.calls)[0]).not.toContain("offline-private-fixture");
+      expect(evidenceLines(log.mock.calls)[0]).not.toContain(incoming.content);
+      const observedDecision = vi.mocked(decideCreateLateral).mock.results[0].value;
+      const recovered = readEvidence(log.mock.calls);
+      expect(recovered).toStrictEqual({
+        hotelId: incoming.hotelId,
+        decision: observedDecision,
+        outcome: "kb",
+        kb: "accepted",
+        category: "amenities_info",
+        effectsRequested: { kb: true, categoryPatch: true },
+        categoryPatchResult: "acknowledged",
+      });
+      expect(recovered.decision.evidence).toMatchObject({
+        turn: incoming.messageId,
+        object: incoming.conversationId,
+        executionPoint: "mhFlowGraph.plan",
+        derivedInputs: { reservationData: { slot: false }, exclusions: { visual: false } },
+        signalSources: { createContext: "isCreateContextActive" },
+        conditions: { activeCreate: true, hasMissingField: true },
+        notEvaluated: [],
+        outsideTrace: expect.arrayContaining(["stable intents", "transactional and continuation returns"]),
+      });
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it.each(["wifi", "throws", "categoryWriteError", "categoryWriteErrorAfterApply"] as const)(
+    "preserves the selected Create turn and reports observed effects for %s", async (scenario) => {
+      const options = { mode: "automatic" as const, sendReply: vi.fn(async () => {}) };
+      const incoming = authorizeTurn("¿El wifi está incluido?");
+      await handleIncomingMessage(msg("quiero reservar del 1 al 5 de mayo de 2027 para 2 personas", incoming.conversationId), options);
+      const slots = structuredClone(currentState.reservationSlots);
+      vi.clearAllMocks();
+      applyKnowledgeFixture(scenario);
+      const failed = scenario === "categoryWriteError" || scenario === "categoryWriteErrorAfterApply";
+      categoryApplications = 0;
+      if (failed) {
+        vi.mocked(updateConversationState).mockImplementationOnce(async (_hotel, _conversation, patch) => {
+          if (scenario === "categoryWriteErrorAfterApply") applyWriterPatch(patch);
+          throw new Error("offline writer response failed");
+        });
+      }
+      const log = vi.spyOn(console, "info").mockImplementation(() => {
+        if (scenario === "wifi") throw new Error("offline evidence sink failure");
+      });
+      try {
+        await handleIncomingMessage(incoming, options);
+        expect(graphEvaluations()).toHaveLength(1);
+        expect(decideCreateLateral).toHaveBeenCalledTimes(1);
+        expect(log).toHaveBeenCalledTimes(1);
+        expect(readEvidence(log.mock.calls)).toMatchObject({
+          outcome: failed ? "delegated" : scenario === "throws" ? "failsafe" : "kb",
+          effectsRequested: { kb: true, categoryPatch: true },
+          categoryPatchResult: failed ? "unconfirmed" : "acknowledged",
+        });
+        expect(updateConversationState).toHaveBeenCalled();
+        expect(vi.mocked(updateConversationState).mock.calls.filter(([, , patch]) => "lastCategory" in patch)).toHaveLength(1);
+        expect(categoryApplications).toBe(scenario === "categoryWriteError" ? 0 : 1);
+        expect(currentState.reservationSlots).toEqual(slots);
+        expect(currentState.desiredAction).toBe("create");
+        if (!failed) expect(lastReply(options.sendReply)).toMatch(/wi-fi|wifi/i);
+        await handleIncomingMessage(msg("Sí, continuar", incoming.conversationId), options);
+        expect(lastReply(options.sendReply)).toMatch(/tipo de habitaci[oó]n/i);
+        expect(graphEvaluations()).toHaveLength(1);
+      } finally {
+        log.mockRestore();
+      }
+    },
+  );
 });

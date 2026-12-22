@@ -79,7 +79,7 @@ import { verdict as auditVerdict } from "@/lib/audit/compare";
 import { intentConfidenceByRules, slotsConfidenceByRules } from "@/lib/audit/confidence";
 import type { Interpretation, SlotMap } from "@/types/audit";
 import { extractSlotsFromText, extractGuests, isSafeGuestName, isMetalinguisticHolderCandidate, extractDateRangeFromText, localizeRoomType, pickNearbyPromptKey, looksNearbyPoints, wantsNearbyImages, looksLikeName, normalizeNameCase, maxGuestsFor, ddmmyyyyToISO, chronoExtractDateRange, buildReservationMissingQuestion, formatGuestCountLabel } from "@/lib/agents/helpers";
-import { debugLog } from "@/lib/utils/debugLog";
+import { debugLog, sanitizeForLogging } from "@/lib/utils/debugLog";
 import {
   observeGraphInvocation, startObservation, withoutTurnObservation, withTurnObservation, type TurnObservation,
 } from "@/lib/experimental/sinRda/capture";
@@ -7805,7 +7805,7 @@ type CreateLateralComparison = {
   plan: (signals: CreateLateralSignals, correlation: CreateLateralCorrelation) => CreateLateralDecision;
   record: (observation: {
     decision: CreateLateralDecision;
-    outcome: "kb" | "failsafe" | "delegated";
+    outcome: "kb" | "failsafe" | "delegated" | "failed";
     kb: "not_attempted" | "accepted" | "rejected" | "empty" | "unsafe" | "error";
     category?: string;
     effectsRequested: { kb: boolean; categoryPatch: boolean };
@@ -13828,9 +13828,14 @@ async function bodyLLM(pre: PreLLMResult, comparison?: CreateLateralComparison):
           finalText = failsafeReply.text;
           nextCategory = failsafeReply.category;
           nextSlots = pre.currSlots;
-          await persistCreateLateralCategoryIfNeeded(
-            pre, kbUserText, dominantTurnDomain, nextCategory, lateralDecision.categoryPatchEligible, markCategoryPatchRequested,
-          );
+          try {
+            await persistCreateLateralCategoryIfNeeded(
+              pre, kbUserText, dominantTurnDomain, nextCategory, lateralDecision.categoryPatchEligible, markCategoryPatchRequested,
+            );
+          } catch (error) {
+            recordLateral("failed", nextCategory);
+            throw error;
+          }
           if (effectsRequested.categoryPatch) categoryPatchResult = "acknowledged";
           graphResult = {
             ...(graphResult || {}),
@@ -15619,6 +15624,42 @@ export function composeCreateLateralComparison(comparison: CreateLateralComparis
   return (msg, options) => handleIncomingMessageWithPlanner(msg, options, comparison);
 }
 
+const evaluatedCreateLateralTurns = new Set<string>();
+
+async function selectCreateLateralComparison(pre: PreLLMResult): Promise<CreateLateralComparison | undefined> {
+  const { LAB_CREATE_LATERAL_HOTEL_ID, LAB_CREATE_LATERAL_CONVERSATION_ID, LAB_CREATE_LATERAL_MESSAGE_ID } = process.env;
+  const { msg, conversationId } = pre;
+  // The authorized Web ingress binds the server-derived guest source ID to the message ID.
+  if (msg.channel !== "web" || msg.sourceProvider !== "web" || msg.direction !== "in" || msg.role !== "user" ||
+      !LAB_CREATE_LATERAL_HOTEL_ID || msg.hotelId !== LAB_CREATE_LATERAL_HOTEL_ID ||
+      !LAB_CREATE_LATERAL_CONVERSATION_ID || conversationId !== LAB_CREATE_LATERAL_CONVERSATION_ID ||
+      msg.conversationId !== conversationId ||
+      !LAB_CREATE_LATERAL_MESSAGE_ID || msg.messageId !== LAB_CREATE_LATERAL_MESSAGE_ID ||
+      msg.sourceMsgId !== msg.messageId || !/^guest:[a-f0-9]{64}$/.test(msg.messageId)) return;
+
+  const turnKey = JSON.stringify([msg.hotelId, conversationId, msg.messageId]);
+  // The conversation queue serializes claims. Web ingress owns durable deduplication.
+  if (evaluatedCreateLateralTurns.has(turnKey)) return;
+
+  const planner = await import("@/lib/agents/mhFlowGraph").catch(() => undefined);
+  if (!planner) return;
+  return {
+    correlation: { revision: "LAB-SIN-RDA-04-PREP", turn: msg.messageId, object: conversationId },
+    plan(signals, correlation) {
+      evaluatedCreateLateralTurns.add(turnKey);
+      return planner.runMhFlowGraphCreateLateralPlan(signals, correlation);
+    },
+    record(observation) {
+      try {
+        const event = sanitizeForLogging({ hotelId: msg.hotelId, ...observation });
+        console.info(`[lab-create-lateral] ${JSON.stringify(event)}`);
+      } catch {
+        // Experimental logging must not affect the turn.
+      }
+    },
+  };
+}
+
 async function handleIncomingMessageWithPlanner(
   msg: ChannelMessage,
   options?: IncomingMessageOptions,
@@ -15788,11 +15829,14 @@ async function handleIncomingMessageWithPlanner(
       }
     } else {
       try { if (IS_TEST) debugLog('[mh][branch] GRAPH_ENABLED=false → legacy path'); } catch { }
+      const selectedComparison = process.env.LAB_CREATE_LATERAL_ENABLED === "1" && !options?.preLLMInput
+        ? await selectCreateLateralComparison(pre)
+        : undefined;
       if (ORCH_ENABLED) {
         const { runOrchestratorProxy } = await import("@/lib/agents/orchestratorAgent");
-        body = await runOrchestratorProxy(pre, async () => await bodyLLM(pre));
+        body = await runOrchestratorProxy(pre, async () => await bodyLLM(pre, selectedComparison));
       } else {
-        body = await bodyLLM(pre);
+        body = await bodyLLM(pre, selectedComparison);
       }
     }
     debugLog("[handleIncomingMessage] bodyLLM/body", body);
