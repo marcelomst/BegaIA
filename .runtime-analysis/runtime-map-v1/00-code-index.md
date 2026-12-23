@@ -61,7 +61,33 @@ Por eso:
 
 ---
 
-## Refresh focal vigente — LAB-SIN-RDA-04-PREP
+## Refresh focal vigente — LAB-SIN-RDA-05-PREP
+
+```yaml
+hito_id: LAB-SIN-RDA-05-PREP
+commit_base: 975450adbacefcdb4c75e5452d6f6157c4a8824b
+technical_push: confirmed
+previous_snapshot_commit: 63c6f8927572f98c55b98021d8fd5212fe9480ad
+messageHandler_lines: 16158
+previous_messageHandler_lines: 16142
+scanned_file: lib/handlers/messageHandler.ts
+top_level_code_refs_status: fresh
+internal_code_refs_status: needs_refresh
+global_freshness_claim_allowed: false
+functions:
+  preLLM: L6310-L6523
+  bodyLLM: L7816-L15077
+  posLLM: L15572-L15613
+  handleIncomingMessage: L15625-L15627
+  handleIncomingMessageWithPlanner: L15675-L16158
+  persistCreateLateralCategoryIfNeeded: L2490-L2512
+```
+
+Los seis rangos del scan se aplican al commit indicado. Las demás referencias internas quedan en `needs_refresh`. [Scan y auditoría de cajas](00-snapshot.md#refresh-focal-vigente--lab-sin-rda-05-prep).
+
+<a id="refresh-focal-vigente--lab-sin-rda-04-prep"></a>
+
+## Refresh focal histórico — LAB-SIN-RDA-04-PREP
 
 ```yaml
 hito_id: LAB-SIN-RDA-04-PREP

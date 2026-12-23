@@ -2,7 +2,51 @@
 
 # Runtime Map V1 — Snapshot
 
-## Refresh focal vigente — LAB-SIN-RDA-04-PREP
+## Refresh focal vigente — LAB-SIN-RDA-05-PREP
+
+```yaml
+hito_id: LAB-SIN-RDA-05-PREP
+commit_base: 975450adbacefcdb4c75e5452d6f6157c4a8824b
+technical_push: confirmed
+previous_snapshot_commit: 63c6f8927572f98c55b98021d8fd5212fe9480ad
+messageHandler_lines: 16158
+previous_messageHandler_lines: 16142
+scanned_file: lib/handlers/messageHandler.ts
+top_level_code_refs_status: fresh
+internal_code_refs_status: needs_refresh
+global_freshness_claim_allowed: false
+functions:
+  preLLM: L6310-L6523
+  bodyLLM: L7816-L15077
+  posLLM: L15572-L15613
+  handleIncomingMessage: L15625-L15627
+  handleIncomingMessageWithPlanner: L15675-L16158
+  persistCreateLateralCategoryIfNeeded: L2490-L2512
+runtime_boxes_audit:
+  touched:
+    - runtime.messageHandler.handleIncomingMessage
+    - runtime.messageHandler.bodyLLM.turnDecision
+    - runtime.messageHandler.bodyLLM.operationalCorridors.faqPoliciesAmenities
+  reviewed:
+    - runtime.messageHandler.persistenceReply
+    - runtime.messageHandler.bodyLLM.operationalCorridors.reservation.create
+  forbidden_touched: []
+  undeclared_touched: []
+  parity_tests:
+    status: present
+    details:
+      - Paridad Web ON/OFF de argumentos, respuestas y cardinalidad.
+      - Regresiones de huellas, proyecciones y estados de presencia.
+  code_refs_status: needs_refresh
+  runtime_map_refresh_required: true
+  verdict: valid
+```
+
+Guardian acreditó los seis rangos físicos del scan focal. Las demás referencias internas quedan en `needs_refresh`.
+
+<a id="refresh-focal-vigente--lab-sin-rda-04-prep"></a>
+
+## Refresh focal histórico — LAB-SIN-RDA-04-PREP
 
 ```yaml
 hito_id: LAB-SIN-RDA-04-PREP

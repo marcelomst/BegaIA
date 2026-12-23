@@ -19535,3 +19535,19 @@ Técnico informó 139/139 pruebas offline. Guardian revisó la cobertura, verifi
 La acreditación conserva las fronteras de SIN, RDA y `USE_MH_FLOW_GRAPH`. La activación operacional queda fuera del alcance y ENV-02 a ENV-06 siguen en pausa.
 
 [Auditoría de cajas y rangos acreditados](.runtime-analysis/runtime-map-v1/00-snapshot.md#refresh-focal-vigente--lab-sin-rda-04-prep).
+
+---
+
+### LAB-SIN-RDA-05-PREP
+
+- Clasificación del cambio: `existing_repo_change`. Clasificación documental: `hito_plus_evolucion`.
+- Commit técnico: `975450adbacefcdb4c75e5452d6f6157c4a8824b` (`feat(sin-rda): integrate offline evidence for LAB-05`). Push confirmado en `origin/main` (`refs/heads/main`).
+- Gate Guardian: `valid`. Canonicidad: `mantiene`. La preparación reutiliza `TurnObservation`, `operationId`, el spool y la lectura existente, y preserva los contratos SIN/RDA y la cardinalidad de escrituras.
+
+La preparación offline integra decisión, solicitud, recibo y desenlace del lateral Web en la captura existente. FIX01 valida huellas y proyecciones estructuradas de las observaciones persistidas. `operationalAuthorization` permanece en `false`.
+
+AGPT confirmó 83 pruebas runtime y 168 offline aprobadas, incluida CLI. Guardian verificó 167 pruebas offline, TypeScript y whitespace. La identidad byte a byte del CODE previo queda sin acreditar y Guardian no repitió la prueba CLI de forma independiente.
+
+LAB-05 operacional sigue pendiente de ejecución autorizada y de acreditar la procedencia, la ventana exclusiva, el par de lecturas persistidas y el original SIN propio.
+
+[Auditoría de cajas y rangos acreditados](.runtime-analysis/runtime-map-v1/00-snapshot.md#refresh-focal-vigente--lab-sin-rda-05-prep).
