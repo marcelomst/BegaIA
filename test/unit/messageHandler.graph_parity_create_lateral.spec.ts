@@ -4,6 +4,7 @@ import type { LastProposal, PendingAvailabilityVerification } from "@/lib/db/con
 
 let currentState: any = null;
 let categoryApplications = 0;
+let useRealWriter = false;
 
 function applyWriterPatch(patch: Record<string, unknown>) {
   currentState = { ...(currentState || {}), ...patch };
@@ -34,14 +35,21 @@ vi.mock("@/lib/db/guests", () => ({
   createGuest: vi.fn(async () => {}),
   updateGuest: vi.fn(async () => {}),
 }));
-vi.mock("@/lib/db/convState", () => ({
-  getConvState: vi.fn(async () => currentState),
-  upsertConvState: vi.fn(async (_hotelId: string, _conversationId: string, patch: any) => {
-    currentState = { ...(currentState || {}), ...patch };
-  }),
-  CONVSTATE_VERSION: "test",
-  resolveGuestState: vi.fn(() => undefined),
-}));
+const astra = vi.hoisted(() => ({ updateOne: vi.fn(), findOne: vi.fn() }));
+vi.mock("@/lib/astra/connection", () => ({ getAstraDB: () => ({ collection: () => astra }) }));
+vi.mock("@/lib/db/convState", async importOriginal => {
+  const actual = await importOriginal<typeof import("@/lib/db/convState")>();
+  return {
+    ...actual,
+    getConvState: vi.fn(async () => currentState),
+    upsertConvState: vi.fn(async (...args: Parameters<typeof actual.upsertConvState>) => {
+      if (useRealWriter) return actual.upsertConvState(...args);
+      currentState = { ...(currentState || {}), ...args[2] };
+    }),
+    CONVSTATE_VERSION: "test",
+    resolveGuestState: vi.fn(() => undefined),
+  };
+});
 vi.mock("@/lib/agents", () => ({
   agentGraph: {
     invoke: vi.fn(async (input: any) => {
@@ -68,11 +76,15 @@ vi.mock("@/lib/agents", () => ({
     }),
   },
 }));
-vi.mock("@/lib/agents/stateUpdaterAgent", () => ({
-  updateConversationState: vi.fn(async (_hotelId: string, _conversationId: string, patch: any) => {
-    applyWriterPatch(patch);
-  }),
-}));
+vi.mock("@/lib/agents/stateUpdaterAgent", async importOriginal => {
+  const actual = await importOriginal<typeof import("@/lib/agents/stateUpdaterAgent")>();
+  return {
+    updateConversationState: vi.fn(async (...args: Parameters<typeof actual.updateConversationState>) => {
+      if (useRealWriter) return actual.updateConversationState(...args);
+      applyWriterPatch(args[2]);
+    }),
+  };
+});
 vi.mock("@/lib/prompts", () => ({
   defaultPrompt: "{{retrieved}}",
   curatedPrompts: {},
@@ -111,6 +123,11 @@ vi.mock("@langchain/openai", () => ({
 
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { readEvidence as readPrivateEvidence } from "@/lib/experimental/sinRda/spool";
+import { parseCapture } from "../../scripts/semantic-normalization-spike/sin-rda/process";
 import { runAuditAdvisory } from "@/lib/agents/auditAgent";
 import { debugLog } from "@/lib/utils/debugLog";
 import { agentGraph } from "@/lib/agents";
@@ -714,6 +731,13 @@ describe("server-selected Web turn", () => {
     return { ...turn, messageId: id, sourceMsgId: id, sourceProvider: "web", direction: "in" as const, role: "user" as const };
   }
 
+  function selectObserver(incoming: ReturnType<typeof authorizeTurn>, directory: string, enabled = true) {
+    vi.stubEnv("SIN_RDA_CAPTURE", enabled ? "1" : "0");
+    vi.stubEnv("SIN_RDA_HOTEL_ID", incoming.hotelId);
+    vi.stubEnv("SIN_RDA_CONVERSATION_ID", incoming.conversationId);
+    vi.stubEnv("SIN_RDA_DIRECTORY", directory);
+  }
+
   const graphEvaluations = () => vi.mocked(decideCreateLateral).mock.calls
     .filter(([, point]) => point === "mhFlowGraph.plan");
 
@@ -737,6 +761,86 @@ describe("server-selected Web turn", () => {
       }[dimension];
       await handleIncomingMessage({ ...incoming, ...mismatch }, { mode: "automatic", sendReply: async () => {} });
       expect(graphEvaluations()).toHaveLength(0);
+    },
+  );
+
+  it.each(["wifi", "throws", "breakfastMiss", "categoryWriteError", "categoryWriteErrorAfterApply"] as const)(
+    "observes the real writer without changing Web effects for %s", async scenario => {
+      const draftTurn = authorizeTurn("¿El wifi está incluido?");
+      const options = { mode: "automatic" as const, sendReply: vi.fn(async () => {}) };
+      await handleIncomingMessage(msg("quiero reservar del 1 al 5 de mayo de 2027 para 2 personas", draftTurn.conversationId), options);
+      const draft = { ...structuredClone(currentState), updatedAt: "2026-12-22T11:59:59.000Z",
+        _id: `${draftTurn.hotelId}:${draftTurn.conversationId}`,
+        hotelId: draftTurn.hotelId, conversationId: draftTurn.conversationId,
+      };
+      const directory = await mkdtemp(join(tmpdir(), "sin-rda-lateral-"));
+      const beforeWrite = scenario === "categoryWriteError";
+      const afterWrite = scenario === "categoryWriteErrorAfterApply";
+      const delegated = scenario === "breakfastMiss" || beforeWrite || afterWrite;
+
+      async function run(enabled: boolean) {
+        currentState = structuredClone(draft);
+        vi.clearAllMocks();
+        const incoming = authorizeTurn(scenario === "breakfastMiss"
+          ? "¿Tienen opciones sin gluten en el desayuno?" : "¿El wifi está incluido?");
+        selectObserver(incoming, directory, enabled);
+        applyKnowledgeFixture(beforeWrite || afterWrite ? "wifi" : scenario);
+        useRealWriter = true;
+        astra.findOne.mockImplementation(async () => currentState);
+        astra.updateOne.mockImplementation(async (_filter, update) => {
+          currentState = { ...currentState, ...update.$set };
+          if (afterWrite && update.$set.lastCategory === "amenities_info") throw new Error("fixture lost transport receipt");
+          return { matchedCount: 1, modifiedCount: 1, upsertedCount: 0 };
+        });
+        if (beforeWrite) {
+          vi.mocked(updateConversationState).mockImplementationOnce(async () => {
+            throw new Error("fixture rejected before updateOne");
+          });
+        }
+        await handleIncomingMessage(incoming, options);
+        const outbound = vi.mocked(saveChannelMessageToAstra).mock.calls.filter(([entry]) => entry.role === "ai");
+        return {
+          kb: structuredClone(vi.mocked(answerWithKnowledge).mock.calls),
+          writes: structuredClone(astra.updateOne.mock.calls),
+          logicalWrites: structuredClone(vi.mocked(updateConversationState).mock.calls.map(call => call.slice(0, 3))),
+          state: structuredClone(currentState),
+          replies: outbound.map(([entry]) => [entry.content, entry.status]),
+          emissions: structuredClone(options.sendReply.mock.calls),
+        };
+      }
+
+      try {
+        const baseline = await run(false);
+        expect(await run(true)).toEqual(baseline);
+        await vi.waitFor(async () => expect(await readdir(directory)).toEqual([expect.stringMatching(/\.capture\.json$/)]));
+        const [name] = await readdir(directory);
+        const capture = parseCapture(await readPrivateEvidence(join(directory, name)));
+        expect(capture.lateral?.anchor).toMatchObject({ document: "present", updatedAt: draft.updatedAt });
+        const plan = capture.events.find(event => event.event === "decision" && event.point === "createLateralPlan")!;
+        const outcome = capture.events.find(event => event.event === "decision-outcome")!;
+        expect(plan.fields).toMatchObject({ author: "mhFlowGraph.plan" });
+        expect(outcome.fields).toMatchObject({
+          decisionId: plan.id,
+          outcome: delegated ? "delegated" : scenario === "throws" ? "failsafe" : "kb",
+        });
+        const requests = capture.events.filter(event => event.event === "state-request" && event.point === "upsertConvState" &&
+          "lateral" in event.fields && (event.fields.lateral as { decisionId?: string }).decisionId === plan.id);
+        if (beforeWrite || scenario === "breakfastMiss") expect(requests).toHaveLength(0);
+        else {
+          expect(requests).toHaveLength(1);
+          const [request] = requests;
+          expect(request).toMatchObject({ operationId: request.id, fields: { lateral: {
+            decisionId: plan.id, protectedSet: [], protectedUnset: [], category: "amenities_info",
+          } } });
+          const receipt = capture.events.find(event => event.event === "state-result" && event.operationId === request.id)!;
+          expect(receipt.fields).toMatchObject({ outcome: afterWrite ? "uncertain" : "modified" });
+          const ordered = [plan, request, receipt, outcome].map(event => capture.events.indexOf(event));
+          expect(ordered).toEqual([...ordered].sort((a, b) => a - b));
+        }
+      } finally {
+        useRealWriter = false;
+        await rm(directory, { recursive: true, force: true });
+      }
     },
   );
 
@@ -774,6 +878,8 @@ describe("server-selected Web turn", () => {
     }
 
     const canonical = await runTurn();
+    const directory = await mkdtemp(join(tmpdir(), "sin-rda-lateral-import-"));
+    selectObserver(incoming, directory);
     vi.stubEnv("LAB_CREATE_LATERAL_ENABLED", "1");
     const rejectImport = vi.fn(async () => { throw new Error("offline experimental module load failure"); });
     vi.doMock("@/lib/agents/mhFlowGraph", rejectImport);
@@ -786,6 +892,7 @@ describe("server-selected Web turn", () => {
     } finally {
       log.mockRestore();
       vi.doUnmock("@/lib/agents/mhFlowGraph");
+      await rm(directory, { recursive: true, force: true });
     }
   });
 
@@ -816,6 +923,8 @@ describe("server-selected Web turn", () => {
   it("claims the identity at the decision boundary and deduplicates concurrent replays", async () => {
     const incoming = authorizeTurn("¿El wifi está incluido?");
     const options = { mode: "automatic" as const, sendReply: vi.fn(async () => {}) };
+    const directory = await mkdtemp(join(tmpdir(), "sin-rda-lateral-replay-"));
+    selectObserver(incoming, directory);
     const log = vi.spyOn(console, "info").mockImplementation(() => {});
     try {
       await handleIncomingMessage({ ...incoming, content: "¿A qué hora es el check-out?" }, options);
@@ -832,8 +941,14 @@ describe("server-selected Web turn", () => {
       });
       const planIndex = vi.mocked(decideCreateLateral).mock.calls.findIndex(([, point]) => point === "mhFlowGraph.plan");
       expect(evidence.decision).toStrictEqual(vi.mocked(decideCreateLateral).mock.results[planIndex].value);
+      await vi.waitFor(async () => expect(await readdir(directory)).toEqual([expect.stringMatching(/\.capture\.json$/)]));
+      const [name] = await readdir(directory);
+      const capture = parseCapture(await readPrivateEvidence(join(directory, name)));
+      expect(capture.lateral).toBeDefined();
+      expect(capture.events.filter(event => event.point === "createLateralPlan" && event.event === "decision")).toHaveLength(1);
     } finally {
       log.mockRestore();
+      await rm(directory, { recursive: true, force: true });
     }
   });
 

@@ -1,6 +1,7 @@
 // Path: lib/experimental/sinRda/capture.ts
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
+import type { CreateLateralDecision } from "@/lib/handlers/pipeline/createLateralDecision";
 import type { MessageDoc } from "@/lib/db/messages";
 import type { ChannelMessage } from "@/types/channel";
 import { storeCapture } from "./spool";
@@ -68,7 +69,80 @@ function projectWrite(set: Record<string, unknown>, unset: Record<string, unknow
   };
 }
 
-type WriteRequest = { facets: ReturnType<typeof projectWrite>; label?: FocalWriteLabel; updatedAt: string };
+export const lateralVersion = "sin-rda-create-lateral-v1";
+export const protectedFields = [
+  "reservationSlots", "createDraftRevision", "activeFlow", "desiredAction",
+  "activeReservationContext", "conversationFocus",
+] as const;
+export const auditFields = ["hotelId", "conversationId", "updatedAt", "updatedBy"] as const;
+export type WriteObservation = FocalWriteLabel | { decisionId: string };
+type Presence = { status: "absent" | "unknown" } | {
+  status: "known"; type: "object" | "string" | "null"; digest: string;
+};
+type DocumentProjection = ReturnType<typeof projectLateralDocument>;
+
+function canonicalJson(value: unknown): unknown {
+  if (value === null || typeof value === "string" || typeof value === "boolean" ||
+      (typeof value === "number" && Number.isFinite(value))) return value;
+  if (Array.isArray(value)) return value.map(canonicalJson);
+  if (!value || typeof value !== "object" || Object.getPrototypeOf(value) !== Object.prototype) {
+    throw new Error("Non-JSON state");
+  }
+  return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+    .map(([key, entry]) => [key, canonicalJson(entry)]));
+}
+
+export function projectLateralDocument(value: unknown) {
+  const present = !!value && typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype;
+  const source = object(value);
+  const completeness = (field: string): Presence => {
+    if (!present) return { status: "unknown" };
+    if (!Object.hasOwn(source, field)) return { status: "absent" };
+    const entry = source[field];
+    const scalar = field === "lastCategory" || field === "activeFlow" || field === "desiredAction";
+    const type = entry === null ? "null" : scalar && token(entry) ? "string"
+      : !scalar && entry && typeof entry === "object" && !Array.isArray(entry) ? "object" : undefined;
+    if (!type) return { status: "unknown" };
+    try {
+      return { status: "known", type, digest: hash(JSON.stringify(canonicalJson(entry))) };
+    } catch {
+      return { status: "unknown" };
+    }
+  };
+  const fields = Object.fromEntries([...protectedFields, "lastCategory"].map(field => [field, completeness(field)]));
+  const category = source.lastCategory === null ? null : token(source.lastCategory);
+  const { focus, ...representable } = projectState(source);
+  const rawFocus = object(source.conversationFocus);
+  const updatedAt = typeof source.updatedAt === "string" ? Date.parse(source.updatedAt) : NaN;
+  return {
+    document: present ? "present" as const : value === null ? "absent" as const : "unknown" as const,
+    updatedAt: Number.isFinite(updatedAt) ? new Date(updatedAt).toISOString() : undefined,
+    category,
+    fields,
+    rda: {
+      ...representable,
+      focus: focus === null ? null : focus?.active && token(rawFocus.domain)
+        ? { domain: token(rawFocus.domain)!, action: focus.subFlow!, reservationRef: ref(rawFocus.reservationId) }
+        : undefined,
+      referenceAbsent: present && (source.activeReservationContext === null ||
+        fields.activeReservationContext.status === "absent" ||
+        (typeof source.activeReservationContext === "object" && !Object.hasOwn(object(source.activeReservationContext), "reservationId"))),
+    },
+  };
+}
+
+const effectivePaths = (update: Record<string, unknown>) => Object.keys(update).sort();
+export const protectedWritePaths = (paths: string[]) =>
+  paths.filter(path => protectedFields.some(field => path === field || path.startsWith(field + ".")));
+type LateralWrite = {
+  decisionId?: string;
+  category?: string | null;
+  set: string[];
+  unset: string[];
+  protectedSet: string[];
+  protectedUnset: string[];
+};
+type WriteRequest = { facets: ReturnType<typeof projectWrite>; label?: FocalWriteLabel; updatedAt: string; lateral?: LateralWrite };
 type WriteResult = {
   outcome: typeof writeOutcomes[number];
   matchedCount?: number;
@@ -114,7 +188,9 @@ function projectEvent(event: string, fields: Record<string, unknown>) {
 }
 
 const count = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
-type Fields = NonNullable<ReturnType<typeof projectEvent>> | WriteRequest | WriteResult;
+type DecisionFields = { author: "mhFlowGraph.plan"; rule: string; version: number; kind: string; kb: string; onKbMiss: string; categoryPatchEligible: boolean; conditions: Record<string, boolean>; missingField?: string };
+type LateralOutcomeFields = { decisionId: string; outcome: string; kb: string; category?: string; categoryRequested: boolean; patchResult: string };
+type Fields = DecisionFields | LateralOutcomeFields | NonNullable<ReturnType<typeof projectEvent>> | WriteRequest | WriteResult;
 export type CaptureEvent = { id: string; event: string; point: string; operationId?: string; fields: Fields };
 export type Capture = {
   version: typeof captureVersion;
@@ -130,6 +206,12 @@ export type Capture = {
   events: CaptureEvent[];
   coverage: "focal_decision_observed" | "partial";
   truncated: boolean;
+  lateral?: {
+    version: typeof lateralVersion;
+    anchor: DocumentProjection;
+    finishedAt: string;
+    priorUnprojectedWrite: boolean;
+  };
 };
 
 function priorDialogue(msg: ChannelMessage, history: readonly MessageDoc[], startedAt: string) {
@@ -160,9 +242,12 @@ export class TurnObservation {
   private openWrites = 0;
   private truncated = false;
   private closed = false;
+  private decisionId?: string;
+  private priorUnprojectedWrite = false;
 
   constructor(private readonly directory: string, private readonly capture: Omit<Capture, "events" | "coverage" | "truncated">,
-    private readonly identity: { hotelId: string; conversationId: string; messageId: string }) {}
+    private readonly identity: { hotelId: string; conversationId: string; messageId: string },
+    private readonly anchor?: DocumentProjection) {}
 
   isOpen() {
     return !this.closed;
@@ -185,6 +270,36 @@ export class TurnObservation {
       return;
     }
     return `${this.capture.key}.${this.events.length + 1}`;
+  }
+
+  observesLateral() {
+    return this.decisionId !== undefined;
+  }
+
+  noteUnprojectedWriteBeforeDecision() {
+    if (this.anchor && !this.decisionId) this.priorUnprojectedWrite = true;
+  }
+
+  recordLateralDecision(plan: CreateLateralDecision) {
+    const evidence = plan.evidence;
+    if (!this.anchor || evidence?.executionPoint !== "mhFlowGraph.plan" ||
+        evidence.turn !== this.identity.messageId || evidence.object !== this.identity.conversationId) return;
+    const id = this.nextId();
+    if (!id) return;
+    this.events.push({ id, event: "decision", point: "createLateralPlan", fields: {
+      author: evidence.executionPoint, rule: evidence.rule, version: evidence.version,
+      kind: plan.kind, kb: plan.kb, onKbMiss: plan.onKbMiss, categoryPatchEligible: plan.categoryPatchEligible,
+      conditions: { ...evidence.conditions }, missingField: token(evidence.derivedInputs.missingField),
+    } });
+    this.publishable = true;
+    this.decisionId = id;
+    return id;
+  }
+
+  recordLateralOutcome(fields: LateralOutcomeFields) {
+    const id = this.nextId();
+    if (id) this.events.push({ id, event: "decision-outcome", point: "createLateralPlan",
+      fields: { ...fields, category: token(fields.category) } });
   }
 
   recordWriteRequest(fields: WriteRequest) {
@@ -246,6 +361,8 @@ export class TurnObservation {
     try {
       storeCapture(this.directory, {
         ...this.capture, events: this.events, truncated,
+        ...(this.decisionId && this.anchor ? { lateral: { version: lateralVersion, anchor: this.anchor,
+          finishedAt: new Date().toISOString(), priorUnprojectedWrite: this.priorUnprojectedWrite } } : {}),
         coverage: this.capture.historyStatus === "available" && !truncated &&
           this.events.some(({ event }) => event === "decision") ? "focal_decision_observed" : "partial",
       });
@@ -255,7 +372,7 @@ export class TurnObservation {
   }
 }
 
-export function startObservation(msg: ChannelMessage, history: readonly MessageDoc[] | null, startedAt: string, readState: () => unknown) {
+export function startObservation(msg: ChannelMessage, history: readonly MessageDoc[] | null, startedAt: string, readState: () => unknown, readLateralState?: () => unknown) {
   try {
     const { SIN_RDA_CAPTURE, SIN_RDA_HOTEL_ID, SIN_RDA_CONVERSATION_ID, SIN_RDA_DIRECTORY } = process.env;
     if (SIN_RDA_CAPTURE !== "1" || msg.channel !== "web" || msg.direction === "out" ||
@@ -277,7 +394,8 @@ export function startObservation(msg: ChannelMessage, history: readonly MessageD
       },
       inputTruncated: msg.content.length > maxText || message.length > maxText,
       before: projectState(readState()),
-    }, { hotelId: msg.hotelId, conversationId: msg.conversationId, messageId: msg.messageId });
+    }, { hotelId: msg.hotelId, conversationId: msg.conversationId, messageId: msg.messageId },
+    readLateralState ? projectLateralDocument(readLateralState()) : undefined);
   } catch {
     return undefined;
   }
@@ -343,14 +461,27 @@ export function observeGraphInvocation<T>(invoke: () => T): { result: T; close?:
 
 export function observeWriteRequest(
   hotelId: string, conversationId: string, set: Record<string, unknown>, unset: Record<string, unknown>,
-  updatedAt: string, label?: FocalWriteLabel,
+  updatedAt: string, observation?: WriteObservation,
 ) {
   const scope = observationScope.getStore();
   if (!activeScope(scope) || !scope.observer.matchesObject(hotelId, conversationId)) return;
   try {
     const facets = projectWrite(set, unset);
-    if (!Object.values(facets).some(value => value !== undefined)) return;
-    const operationId = scope.observer.recordWriteRequest({ facets, label, updatedAt });
+    const label = typeof observation === "string" ? observation : undefined;
+    const decisionId = typeof observation === "object" ? observation.decisionId : undefined;
+    const setPaths = scope.observer.observesLateral() ? effectivePaths(set) : undefined;
+    const unsetPaths = setPaths ? effectivePaths(unset) : undefined;
+    const lateral = setPaths && unsetPaths ? {
+      decisionId, category: set.lastCategory === null ? null : token(set.lastCategory),
+      set: setPaths, unset: unsetPaths,
+      protectedSet: protectedWritePaths(setPaths),
+      protectedUnset: protectedWritePaths(unsetPaths),
+    } : undefined;
+    if (!lateral && !Object.values(facets).some(value => value !== undefined)) {
+      scope.observer.noteUnprojectedWriteBeforeDecision();
+      return;
+    }
+    const operationId = scope.observer.recordWriteRequest({ facets, label, updatedAt, lateral });
     if (operationId) return { scope, operationId };
   } catch {
     scope.observer.markPartial();

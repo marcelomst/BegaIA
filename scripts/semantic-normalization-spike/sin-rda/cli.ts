@@ -6,9 +6,11 @@ import { privateDirectory, pruneEvidence, publishEvidence, readEvidence } from "
 import { admissibleSinInput, evaluateCapture, parseCapture } from "./process";
 
 export async function runPilotCommand([command, path, key, ...extras]: string[]) {
-  if (extras.length || !path || !["export-input", "evaluate", "prune"].includes(command) ||
+  const [observations] = extras;
+  if (extras.length > (command === "evaluate" ? 1 : 0) ||
+      (observations !== undefined && !/^[\w-][\w.-]*$/.test(observations)) || !path || !["export-input", "evaluate", "prune"].includes(command) ||
       (command === "prune" ? key !== undefined : !key || !/^[a-f0-9]{64}$/.test(key))) {
-    throw new Error("Usage: cli.ts prune <directory> | cli.ts <export-input|evaluate> <directory> <capture-key>");
+    throw new Error("Usage: cli.ts prune <directory> | cli.ts <export-input|evaluate> <directory> <capture-key> [<observations-file>]");
   }
   const directory = await privateDirectory(path);
   const lockPath = join(directory, ".sin-rda-consumer.lock");
@@ -25,7 +27,8 @@ export async function runPilotCommand([command, path, key, ...extras]: string[])
       return;
     }
     const original = await readEvidence(join(directory, `${key}.original.json`)).catch(() => undefined);
-    await publishEvidence(directory, `${key}.report.json`, evaluateCapture(capture, original));
+    const persisted = observations === undefined ? undefined : await readEvidence(join(directory, observations));
+    await publishEvidence(directory, `${key}.report.json`, evaluateCapture(capture, original, persisted));
   } finally {
     await lock.close();
     await unlink(lockPath);

@@ -2494,6 +2494,7 @@ async function persistCreateLateralCategoryIfNeeded(
   nextCategory: string | null | undefined,
   categoryPatchEligible?: boolean,
   onPatchRequested?: (category: string) => void,
+  decisionId?: string,
 ): Promise<void> {
   if (!nextCategory) return;
   if (!(categoryPatchEligible ?? canPersistCanonicalLateralCategory(pre, rawTurnText, dominantTurnDomain))) return;
@@ -2505,10 +2506,9 @@ async function persistCreateLateralCategoryIfNeeded(
     nextCategory === "cancellation_policy";
   if (!isLateralCategory) return;
   onPatchRequested?.(nextCategory);
-  await updateConversationState(pre.msg.hotelId, pre.conversationId, {
-    lastCategory: nextCategory,
-    updatedBy: "ai",
-  } as any);
+  const patch = { lastCategory: nextCategory, updatedBy: "ai" } as const;
+  if (decisionId) await updateConversationState(pre.msg.hotelId, pre.conversationId, patch, { decisionId });
+  else await updateConversationState(pre.msg.hotelId, pre.conversationId, patch);
 }
 
 function canPersistCanonicalLateralCategory(
@@ -7813,7 +7813,9 @@ type CreateLateralComparison = {
   }) => void;
 };
 
-async function bodyLLM(pre: PreLLMResult, comparison?: CreateLateralComparison): Promise<any> {
+async function bodyLLM(
+  pre: PreLLMResult, comparison?: CreateLateralComparison, lateralObserver?: TurnObservation,
+): Promise<any> {
   const labTurn = labC05Turns.get(pre);
   if (labTurn) labTurn.bodyEntered = true;
   debugLog("[bodyLLM] IN", { pre });
@@ -13729,8 +13731,13 @@ async function bodyLLM(pre: PreLLMResult, comparison?: CreateLateralComparison):
         const lateralDecision = comparison
           ? comparison.plan(signals, comparison.correlation)
           : decideCreateLateral(signals, "handler.inlineKb");
+        const decisionId = lateralObserver?.recordLateralDecision(lateralDecision);
         const recordLateral = (outcome: Parameters<CreateLateralComparison["record"]>[0]["outcome"], category?: string) => {
           comparison?.record({ decision: lateralDecision, outcome, kb: kbOutcome, category, effectsRequested, categoryPatchResult });
+          if (decisionId) lateralObserver?.recordLateralOutcome({
+            decisionId, outcome, kb: kbOutcome, category, categoryRequested: effectsRequested.categoryPatch,
+            patchResult: categoryPatchResult,
+          });
         };
         const markCategoryPatchRequested = () => {
           effectsRequested.categoryPatch = true;
@@ -13788,7 +13795,7 @@ async function bodyLLM(pre: PreLLMResult, comparison?: CreateLateralComparison):
                 pre, kbUserText, dominantTurnDomain, nextCategory, lateralDecision.categoryPatchEligible, (requestedCategory) => {
                   markCategoryPatchRequested();
                   if (useLateralPlan) admittedKbCategoryRequested = requestedCategory;
-                },
+                }, decisionId,
               );
               if (effectsRequested.categoryPatch) categoryPatchResult = "acknowledged";
 
@@ -13830,7 +13837,7 @@ async function bodyLLM(pre: PreLLMResult, comparison?: CreateLateralComparison):
           nextSlots = pre.currSlots;
           try {
             await persistCreateLateralCategoryIfNeeded(
-              pre, kbUserText, dominantTurnDomain, nextCategory, lateralDecision.categoryPatchEligible, markCategoryPatchRequested,
+              pre, kbUserText, dominantTurnDomain, nextCategory, lateralDecision.categoryPatchEligible, markCategoryPatchRequested, decisionId,
             );
           } catch (error) {
             recordLateral("failed", nextCategory);
@@ -15626,16 +15633,21 @@ export function composeCreateLateralComparison(comparison: CreateLateralComparis
 
 const evaluatedCreateLateralTurns = new Set<string>();
 
-async function selectCreateLateralComparison(pre: PreLLMResult): Promise<CreateLateralComparison | undefined> {
+function isSelectedCreateLateralTurn(msg: ChannelMessage, conversationId: string | undefined) {
   const { LAB_CREATE_LATERAL_HOTEL_ID, LAB_CREATE_LATERAL_CONVERSATION_ID, LAB_CREATE_LATERAL_MESSAGE_ID } = process.env;
-  const { msg, conversationId } = pre;
   // The authorized Web ingress binds the server-derived guest source ID to the message ID.
   if (msg.channel !== "web" || msg.sourceProvider !== "web" || msg.direction !== "in" || msg.role !== "user" ||
       !LAB_CREATE_LATERAL_HOTEL_ID || msg.hotelId !== LAB_CREATE_LATERAL_HOTEL_ID ||
       !LAB_CREATE_LATERAL_CONVERSATION_ID || conversationId !== LAB_CREATE_LATERAL_CONVERSATION_ID ||
       msg.conversationId !== conversationId ||
       !LAB_CREATE_LATERAL_MESSAGE_ID || msg.messageId !== LAB_CREATE_LATERAL_MESSAGE_ID ||
-      msg.sourceMsgId !== msg.messageId || !/^guest:[a-f0-9]{64}$/.test(msg.messageId)) return;
+      msg.sourceMsgId !== msg.messageId || !/^guest:[a-f0-9]{64}$/.test(msg.messageId)) return false;
+  return true;
+}
+
+async function selectCreateLateralComparison(pre: PreLLMResult): Promise<CreateLateralComparison | undefined> {
+  const { msg, conversationId } = pre;
+  if (!isSelectedCreateLateralTurn(msg, conversationId)) return;
 
   const turnKey = JSON.stringify([msg.hotelId, conversationId, msg.messageId]);
   // The conversation queue serializes claims. Web ingress owns durable deduplication.
@@ -15711,7 +15723,10 @@ async function handleIncomingMessageWithPlanner(
     }
     let pre: PreLLMResult;
     const observe = options?.preLLMInput ? undefined : (history: MessageDoc[] | null, state: unknown) => {
-      observer = startObservation(msg, history, createDraftRevision.startedAt, () => labC05State(state));
+      const selected = !comparison && !GRAPH_ENABLED && process.env.LAB_CREATE_LATERAL_ENABLED === "1" &&
+        isSelectedCreateLateralTurn(msg, msg.conversationId);
+      observer = startObservation(msg, history, createDraftRevision.startedAt, () => labC05State(state),
+        selected ? () => state : undefined);
     };
     if (skipPrePos) {
       if (process.env.DEBUG_ROUTING === "1") {
@@ -15832,11 +15847,12 @@ async function handleIncomingMessageWithPlanner(
       const selectedComparison = process.env.LAB_CREATE_LATERAL_ENABLED === "1" && !options?.preLLMInput
         ? await selectCreateLateralComparison(pre)
         : undefined;
+      const lateralObserver = selectedComparison ? observer : undefined;
       if (ORCH_ENABLED) {
         const { runOrchestratorProxy } = await import("@/lib/agents/orchestratorAgent");
-        body = await runOrchestratorProxy(pre, async () => await bodyLLM(pre, selectedComparison));
+        body = await runOrchestratorProxy(pre, async () => await bodyLLM(pre, selectedComparison, lateralObserver));
       } else {
-        body = await bodyLLM(pre, selectedComparison);
+        body = await bodyLLM(pre, selectedComparison, lateralObserver);
       }
     }
     debugLog("[handleIncomingMessage] bodyLLM/body", body);

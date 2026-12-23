@@ -1,5 +1,5 @@
 // Path: /root/begasist/lib/db/convState.ts
-import { observeWriteRequest, observeWriteResult, type FocalWriteLabel } from "@/lib/experimental/sinRda/capture";
+import { observeWriteRequest, observeWriteResult, type WriteObservation } from "@/lib/experimental/sinRda/capture";
 import { getAstraDB } from "@/lib/astra/connection";
 import { normalizeSlots } from "@/lib/agents/helpers";
 import { log } from "node:console";
@@ -1407,7 +1407,7 @@ export async function upsertConvState(
   hotelId: string,
   conversationId: string,
   patch: Partial<ConversationFlowState>,
-  observationLabel?: FocalWriteLabel,
+  observation?: WriteObservation,
 ) {
   assertGenericConversationPatchIsSafe(patch);
   const _id = key(hotelId, conversationId);
@@ -1607,7 +1607,7 @@ export async function upsertConvState(
         _id,
         conversationWriterGuard: { $exists: false },
       };
-  const operation = observeWriteRequest(hotelId, conversationId, $set, $unset, now, observationLabel);
+  const operation = observeWriteRequest(hotelId, conversationId, $set, $unset, now, observation);
   let res: any;
   try {
     res = await collection.updateOne(filter, update, ownershipContext ? undefined : { upsert: true });
