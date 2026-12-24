@@ -19571,3 +19571,26 @@ Guardian verificó 13/13 huellas del manifiesto contra el commit, incluidas las 
 **Límites de LAB-06.** El informe registra `effect: false`, `rda_application: unknown`, `originalStatus: unavailable` y `operationalAuthorization: false`. La exclusividad operacional sigue sin verificar. La atribución causal y la evaluación integrada SIN–RDA quedan pendientes. AGPT y AH excluyeron estas tres condiciones del criterio de cierre técnico.
 
 [Auditoría de cajas y cinco rangos acreditados](.runtime-analysis/runtime-map-v1/00-snapshot.md#refresh-focal-vigente--exp-sin-rda-turn-lifecycle-01).
+
+---
+
+### SIN-RDA-DEVELOPER-EVIDENCE-01
+
+- Clasificación del cambio: `existing_repo_change`. Clasificación documental: `hito_plus_evolucion`.
+- Commit técnico: `0e9d175cac1ec7a1cbf5cadc82790b7e135c91ca` (`feat(sin-rda): add Developer evidence view and custody admission`). Push confirmado en `origin/main` (`refs/heads/main`).
+- Gate Guardian: `valid`. Canonicidad: `mantiene`. El evaluador formal conserva sus criterios. La revisión semántica es independiente de la atribución causal.
+
+La vista Developer proyecta la evidencia offline por intento. FIX01 separa la verificación de los archivos del inventario de la acreditación de cobertura de escritores. Esta última requiere evidencia independiente. La revisión factual de `answer_content` queda en `pending` por `hotel_source_required` hasta que se admita una fuente hotelera independiente.
+
+**Custodia excepcional de LAB-06.** AH aprobó la validación real. La admisión es exclusivamente documental, se limita al intento preservado y vence el `2026-12-31T00:00:00-03:00`. Se preservó el origen y se publicó el derivado en un destino privado separado. Guardian cotejó el derivado, el manifiesto, 24 archivos y 11 comprobantes. El candidato y la auditoría coincidieron con el informe histórico.
+
+- SHA-256 del derivado Developer: `09abd0515e5784cf2a29b8a672b394ec1db9c8941f0b73f312813529ae93c448`.
+- SHA-256 del [informe histórico de LAB-06](#exp-sin-rda-turn-lifecycle-01): `958906ddb80304cf6f2b3ba66c96ef408bb1f0d9c1880c8c4ef44052835a7205`.
+
+**Resultado del intento preservado.** La ejecución quedó vinculada (`execution_linkage: linked`). Se verificaron la conformidad con la regla, la continuidad y la continuidad del guard (`rule_conformance: verified`, `continuity: verified`, `guard_continuity: verified`). La escritura modificó el estado (`write_outcome: modified`) y el estado intermedio fue derivado (`intermediate: derived`).
+
+La adecuación semántica queda pendiente por falta del original propio (`original_status: unavailable`, `semantic_status: pending`, `semantic_reason: own_original_required`). El aislamiento sigue sin verificar (`isolation: unverified`, `provenance_verified: false`). La atribución causal exclusiva queda pendiente. El resultado formal conserva `effect: false`, `application: unknown` y `verdict: indeterminate`. La autorización operacional permanece en `false` (`operational_authorization: false`).
+
+**Validación.** Pasaron 179 pruebas offline en cuatro suites, con cero fallidas u omitidas. TypeScript aprobó el proyecto y los tres scripts. Cuatro informes sintéticos coincidieron byte a byte con la base formal y legacy. El control positivo con acreditación causal independiente conservó `effect: true` y `application: applied`.
+
+**Runtime Map V1.** Guardian revisó `runtime.messageHandler.handleIncomingMessage` y `runtime.messageHandler.persistenceReply`. Registró cero cajas tocadas, prohibidas o sin declarar, paridad presente y veredicto `valid`. Los rangos del handler se conservan. Las referencias internas en `needs_refresh` son preexistentes y este hito no requiere actualizar el mapa.
