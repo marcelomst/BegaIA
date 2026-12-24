@@ -1,9 +1,12 @@
 // Path: scripts/semantic-normalization-spike/sin-rda/process.test.ts
-import { chmod, mkdtemp, rm } from "node:fs/promises";
+import { constants } from "node:fs";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, utimes } from "node:fs/promises";
+import os from "node:os";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import {
   captureVersion, hash, instrument, lateralVersion, lifecycleVersion, projectLateralDocument, sinInstrumentSha256, writePoint,
 } from "../../../lib/experimental/sinRda/capture";
@@ -11,7 +14,7 @@ import { decideCreateLateral } from "../../../lib/handlers/pipeline/createLatera
 import { publishEvidence, readEvidence } from "../../../lib/experimental/sinRda/spool";
 import { makeSin, makeUnit } from "../sin-v2/fixtures";
 import { runPilotCommand } from "./cli";
-import { evaluateCapture, parseCapture } from "./process";
+import { developerObservation, evaluateCapture, parseCapture } from "./process";
 
 const at = (seconds: number) => new Date(Date.UTC(2026, 11, 23, 8, 0, seconds)).toISOString();
 
@@ -135,15 +138,16 @@ describe("admisión offline del lateral", () => {
 
   it("separa el estado observado por turno del efecto cuando hay otro escritor", () => {
     const { capture, pair } = fixture();
-    capture.events.push({
+    const competing = {
       ...structuredClone(capture.events[1]), id: `${capture.key}.5`, operationId: `${capture.key}.5`,
       fields: { facets: {}, updatedAt: at(5) },
-    });
-    const report = evaluateCapture(parseCapture(capture), undefined, pair);
+    };
+    const parsed = parseCapture({ ...capture, events: [...capture.events, competing] });
+    const report = evaluateCapture(parsed, undefined, pair);
     assert.partialDeepStrictEqual(report.lateral?.snapshots, { status: "observed", effect: false });
     assert.equal(report.evaluations[0].candidate.before.activeFlow.status, "unknown");
     pair.window.isolation = "competing_writer";
-    assert.equal(evaluateCapture(parseCapture(capture), undefined, pair).lateral?.snapshots?.status, "uncertain");
+    assert.equal(evaluateCapture(parsed, undefined, pair).lateral?.snapshots?.status, "uncertain");
   });
 
   it("mantiene pendiente la atribución si hubo una escritura antes del plan", () => {
@@ -277,7 +281,7 @@ function lifecycleFixture() {
   const { capture, pair } = base;
   const shellState = structuredClone(pair.before.state);
   const anchor = { ...structuredClone(shellState), updatedAt: at(4) };
-  const final = { ...structuredClone(pair.after.state), updatedAt: at(8) };
+  const final: ReturnType<typeof projectLateralDocument> = { ...structuredClone(pair.after.state), updatedAt: at(8) };
   capture.lateral.anchor = anchor;
   capture.lateral.finishedAt = at(7);
   capture.events[1].fields.updatedAt = at(6);
@@ -286,7 +290,7 @@ function lifecycleFixture() {
     administrative.push({ id: `${lifecycleAttempt}.admin.${administrative.length + 1}`, at: at(seconds), ...item });
   };
   const write = (
-    seconds: number, phase: "shell" | "acquire" | "release", state: typeof anchor,
+    seconds: number, phase: "shell" | "acquire" | "release", state: typeof final,
   ) => {
     const adminOperationId = `${lifecycleAttempt}.write.${administrative.length + 1}`;
     const shell = phase === "shell";
@@ -564,5 +568,440 @@ describe("admisión por intento Web", () => {
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
+  });
+});
+
+async function custodyFixture(t: TestContext) {
+  const home = await mkdtemp(join(tmpdir(), "sin-rda-private-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  t.mock.method(os, "homedir", () => home);
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  t.mock.method(Date, "now", () => Date.parse(at(12)));
+  const run = "run.y9EDBk.bRTZhA";
+  const source = join(home, ".local/state/begaia/sin-rda/lab-06/custody", run);
+  const destination = join(home, "derived");
+  await mkdir(source, { recursive: true, mode: 0o700 });
+  await mkdir(destination, { mode: 0o700 });
+  const { capture, observations } = lifecycleFixture();
+  const { original, accreditation } = accreditedOriginal(parseCapture(capture));
+  const stem = `${capture.key}.${lifecycleAttempt}`;
+  const records = { capture, observations, original, input: capture.input, "original-accreditation": accreditation.evidence };
+  for (const [role, record] of Object.entries(records)) {
+    const name = `${stem}.${role}.json`;
+    await publishEvidence(source, name, record);
+    await utimes(join(source, name), new Date(at(-172800)), new Date(at(-172800)));
+  }
+  const inventory = async () => Promise.all((await readdir(source)).sort().map(async name => {
+    const path = join(source, name);
+    const { atimeNs, mtimeNs, ctimeNs, ino, mode } = await stat(path, { bigint: true });
+    const bytes = await readFile(path, { flag: constants.O_RDONLY | constants.O_NOATIME });
+    return { name, bytes, atimeNs, mtimeNs, ctimeNs, ino, mode };
+  }));
+  const before = await inventory();
+  const fingerprint = (record: unknown) => hash(JSON.stringify(record));
+  const grant = {
+    version: "sin-rda-custody-v1", authority: "repo_guardian", authorization: "AGPT–AH",
+    purpose: "SIN-RDA-DEVELOPER-EVIDENCE-01", run, captureKey: capture.key, attemptRef: lifecycleAttempt,
+    expiresAt: "2026-12-31T00:00:00-03:00", operationalAuthorization: false,
+    captureSha256: fingerprint(capture), observationsSha256: fingerprint(observations),
+    sin: { inputSha256: fingerprint(capture.input), originalSha256: fingerprint(original),
+      accreditationSha256: accreditation.guardianSha256 },
+  };
+  const args = ["developer", source, capture.key, "--attempt", lifecycleAttempt];
+  const authorize = async (body: object) => {
+    const file = `${fingerprint(body)}.json`;
+    await publishEvidence(home, file, body);
+    return [...args, "--authorization", join(home, file), "--guardian-sha256", fingerprint(body), "--output", destination];
+  };
+  return { home, source, destination, capture, observations, original, accreditation, stem,
+    inventory, before, fingerprint, grant, args, authorize };
+}
+
+describe("observación Developer offline", () => {
+  it("separa SIN, ejecución, conservación y auditoría sin modificar el informe formal", () => {
+    const { capture, observations } = lifecycleFixture();
+    const parsed = parseCapture(capture);
+    const { original, accreditation } = accreditedOriginal(parsed);
+    const args = [parsed, original, observations, hash(JSON.stringify(observations)), accreditation] as const;
+    const baseline = evaluateCapture(...args);
+    const before = JSON.stringify(baseline);
+    const view = developerObservation(...args);
+    assert.partialDeepStrictEqual(view, {
+      version: "sin-rda-developer-observation-v1", operationalAuthorization: false,
+      semantic: { original: "accredited", status: "pending", reason: "independent_review_required" },
+      execution: { linkage: "linked", outcome: "kb", writeOutcome: "modified" },
+      conservation: { intermediate: "derived", fields: { reservationSlots: "conserved", lastCategory: "changed" } },
+      formal: { effect: true, evaluations: [{ application: "applied", verdict: "indeterminate" }] },
+    });
+    assert.deepEqual(view.formal.evaluations[0].obligations, baseline.evaluations[0].audit.obligations);
+    assert.ok(view.formal.evaluations[0].obligations.some(item => item.status === "pending"));
+    assert.equal(JSON.stringify(evaluateCapture(...args)), before);
+    assert.ok(!JSON.stringify(view).includes(original.output.message));
+    const preliminary = developerObservation(parsed, original, observations);
+    assert.partialDeepStrictEqual(preliminary, { semantic: { status: "pending" },
+      execution: { writeOutcome: "modified" }, conservation: { fields: { reservationSlots: "conserved" } },
+      formal: { effect: false, evaluations: [{ application: "unknown" }] } });
+    const changed = structuredClone(original);
+    changed.output.units[0].act = "instruct";
+    assert.equal(developerObservation(parsed, changed, observations, undefined, accreditation).semantic.status, "pending");
+    const evidence = { ...accreditation.evidence, originalSha256: hash(JSON.stringify(changed)) };
+    const updated = { ...accreditation, evidence, guardianSha256: hash(JSON.stringify(evidence)) };
+    assert.equal(developerObservation(parsed, changed, observations, undefined, updated).semantic.status, "pending");
+  });
+
+  it("mantiene la lectura histórica sin elevar correlación legacy a procedencia independiente", () => {
+    const { capture, pair } = fixture();
+    const { original } = accreditedOriginal(parseCapture(lifecycleFixture().capture));
+    const parsed = parseCapture(capture);
+    const report = evaluateCapture(parsed, original, pair);
+    const view = developerObservation(parsed, original, pair);
+    assert.equal(report.originalStatus, "available");
+    assert.equal(view.semantic.status, "pending");
+    assert.equal(view.formal.effect, report.lateral?.snapshots?.effect);
+    assert.equal(view.formal.evaluations[0].verdict, report.evaluations[0].audit.verdict);
+    assert.equal(view.fingerprints.report, hash(JSON.stringify(report)));
+    assert.equal(JSON.stringify(evaluateCapture(parsed, original, pair)), JSON.stringify(report));
+    assert.equal(developerObservation(parseCapture({ ...capture, lateral: undefined, events: [] })).execution.linkage, "unknown");
+  });
+
+  it("no atribuye la conservación a la escritura con otro escritor o un recibo incompleto", () => {
+    for (const scenario of ["competing_writer", "missing_receipt"]) {
+      const { capture, observations } = lifecycleFixture();
+      if (scenario === "competing_writer") observations.window.isolation = scenario;
+      else {
+        capture.events.splice(2, 1);
+        capture.events[2].id = `${capture.key}.3`;
+      }
+      const parsed = parseCapture(capture);
+      observations.accreditation.captureSha256 = hash(JSON.stringify(parsed));
+      const view = developerObservation(parsed, undefined, observations, hash(JSON.stringify(observations)));
+      assert.equal(view.conservation.fields?.reservationSlots, "conserved");
+      assert.equal(view.formal.effect, false);
+      assert.equal(view.formal.evaluations[0].application, "unknown");
+      assert.equal(view.semantic.status, "pending");
+      if (scenario === "missing_receipt") assert.equal(view.execution.receiptId, undefined);
+    }
+  });
+
+  it("FIX01: la custodia documental no acredita exclusividad ni cobertura causal", async t => {
+    const { capture, observations, original, accreditation, stem, destination, grant, authorize } = await custodyFixture(t);
+    assert.equal(observations.window.isolation, "exclusive");
+    assert.equal(observations.accreditation.coverage, "all_writers_and_endpoints");
+    await runPilotCommand(await authorize(grant));
+    const view = await readEvidence(join(destination, `${stem}.developer.json`));
+    assert.partialDeepStrictEqual(view, {
+      conservation: { continuity: "verified" },
+      formal: { provenanceVerified: false, isolation: "unverified", effect: false,
+        evaluations: [{ application: "unknown", candidate: { conserved: [] } }] },
+    });
+    const parsed = parseCapture(capture);
+    const documentary = evaluateCapture(parsed, original, observations, undefined, accreditation);
+    assert.partialDeepStrictEqual(view, { fingerprints: { report: hash(JSON.stringify(documentary)) } });
+    const causal = evaluateCapture(parsed, original, observations, hash(JSON.stringify(observations)), accreditation);
+    assert.partialDeepStrictEqual(causal.lifecycle, { provenanceVerified: true, isolation: "exclusive", effect: true });
+    assert.equal(causal.evaluations[0].candidate.application, "applied");
+  });
+
+  it("admite sólo el intento acreditado en plazo y preserva los originales vencidos del spool", async t => {
+    const { home, source, destination, capture, observations, original, accreditation, stem,
+      inventory, before, fingerprint, grant, args, authorize } = await custodyFixture(t);
+    const valid = await authorize(grant);
+    const file = join(destination, `${stem}.developer.json`);
+    const captureFile = join(source, `${stem}.capture.json`);
+    const spoolFile = join(home, "ordinary.json");
+    await publishEvidence(home, "ordinary.json", capture);
+    await utimes(spoolFile, new Date(at(12 - 86400)), new Date(at(12 - 86400)));
+    await assert.rejects(readEvidence(spoolFile), /Evidence unavailable/);
+    await utimes(spoolFile, new Date(at(13 - 86400)), new Date(at(13 - 86400)));
+    assert.equal(fingerprint(await readEvidence(spoolFile)), grant.captureSha256);
+    const { evidence } = reviewFixture();
+    await publishEvidence(home, `${stem}.review.json`, evidence);
+    const reviewed = await authorize({ ...grant, reviewSha256: fingerprint(evidence) });
+    await assert.rejects(runPilotCommand(await authorize({ ...grant, reviewSha256: hash("planner") })));
+    await runPilotCommand(reviewed);
+    assert.partialDeepStrictEqual(await readEvidence(file), {
+      semantic: { status: "supported", reviewSha256: fingerprint(evidence) },
+      custody: { files: { [`${stem}.capture.json`]: { sha256: grant.captureSha256 } } },
+    });
+    await rm(file);
+    await assert.rejects(runPilotCommand(args));
+    await assert.rejects(runPilotCommand([...valid.slice(0, -1), join(source, "nested")]));
+    await assert.rejects(runPilotCommand(["evaluate", source, capture.key, "--attempt", lifecycleAttempt]));
+    await assert.rejects(runPilotCommand(["export-input", source, capture.key, "--attempt", lifecycleAttempt]));
+    await assert.rejects(runPilotCommand(["prune", source]));
+    await assert.rejects(runPilotCommand([...valid.slice(0, -1), source]));
+    await assert.rejects(runPilotCommand([...valid.slice(0, -3), hash("wrong"), "--output", destination]));
+    await assert.rejects(runPilotCommand([...args.slice(0, -1), "77000000-0000-4000-8000-000000000002", ...valid.slice(5)]));
+    for (const override of [{ expiresAt: at(12) }, { expiresAt: "2027-01-01T00:00:00Z" },
+      { authorization: undefined }, { authority: "planner" }, { operationalAuthorization: true },
+      { captureSha256: hash("other") }, { observationsSha256: hash("other") },
+      { sin: { ...grant.sin, accreditationSha256: hash("other") } }]) {
+      await assert.rejects(runPilotCommand(await authorize({ ...grant, ...override })));
+    }
+    assert.deepEqual(await readdir(destination), []);
+    await runPilotCommand(valid);
+    const published = await readFile(file);
+    const derived = JSON.parse(published.toString("utf8"));
+    const baseline = evaluateCapture(parseCapture(capture), original, observations, undefined, accreditation);
+    assert.equal(derived.fingerprints.report, hash(JSON.stringify(baseline)));
+    assert.equal(derived.custody.files[`${stem}.observations.json`].sha256, grant.observationsSha256);
+    for (const item of before) assert.equal(derived.custody.files[item.name].mtimeNs, item.mtimeNs.toString());
+    assert.partialDeepStrictEqual(await readEvidence(file), {
+      version: "sin-rda-developer-observation-v1", operationalAuthorization: false,
+      semantic: { original: "accredited" }, formal: { effect: false },
+    });
+    await assert.rejects(runPilotCommand(valid), { code: "EEXIST" });
+    assert.deepEqual(await readFile(file), published);
+    assert.deepEqual(await inventory(), before);
+    const conflicting = structuredClone(observations);
+    conflicting.accreditation.captureSha256 = hash("foreign capture");
+    await rm(join(source, `${stem}.observations.json`));
+    await publishEvidence(source, `${stem}.observations.json`, conflicting);
+    await assert.rejects(runPilotCommand(await authorize({ ...grant, observationsSha256: fingerprint(conflicting) })),
+      /Contradictory custody accreditation/);
+    await rm(file);
+    await rm(join(source, `${stem}.observations.json`));
+    const documentary = { ...observations, accreditation: undefined, window: { ...observations.window, isolation: "unverified" } };
+    await publishEvidence(source, `${stem}.observations.json`, documentary);
+    const documentaryArgs = await authorize({ ...grant, sin: undefined, observationsSha256: fingerprint(documentary) });
+    await runPilotCommand(documentaryArgs);
+    assert.partialDeepStrictEqual(await readEvidence(file), {
+      semantic: { status: "pending", originalStatus: "unavailable" },
+      conservation: { continuity: "verified" },
+      formal: { provenanceVerified: false, isolation: "unverified", effect: false },
+    });
+    await rm(file);
+    await chmod(captureFile, 0o644);
+    await assert.rejects(runPilotCommand(documentaryArgs), /Invalid custody file/);
+    await chmod(captureFile, 0o600);
+    await assert.rejects(readEvidence(captureFile), /Evidence unavailable/);
+    await chmod(destination, 0o755);
+    await assert.rejects(runPilotCommand(valid));
+    await chmod(destination, 0o700);
+    const alias = join(home, "alias");
+    await symlink(source, alias);
+    await assert.rejects(runPilotCommand([...valid.slice(0, -1), alias]));
+    await rm(join(source, `${stem}.capture.json`));
+    await symlink(join(source, `${stem}.original.json`), join(source, `${stem}.capture.json`));
+    await assert.rejects(runPilotCommand(valid), { code: "ELOOP" });
+    assert.deepEqual(await readdir(destination), []);
+  });
+});
+
+function reviewFixture(withReply = false) {
+  const { capture, observations } = lifecycleFixture();
+  const reply = { id: `${capture.key}.5`, event: "reply", point: "emit_web",
+    fields: { outgoingMessageId: hash("reply"), emission: "returned" } };
+  const parsed = parseCapture(withReply ? { ...capture, events: [...capture.events, reply] } : capture);
+  observations.accreditation.captureSha256 = hash(JSON.stringify(parsed));
+  const { original, accreditation } = accreditedOriginal(parsed);
+  const pairDigest = hash(JSON.stringify(observations));
+  const args = [parsed, original, observations, pairDigest, accreditation] as const;
+  const report = evaluateCapture(...args);
+  const finding = {
+    reviewRef: "review-1", source: "independent_review", reviewerRef: "independent-linguist",
+    unitIds: ["u1"], conclusion: "supported", reasonRef: "meaning-check-1",
+    dependenciesReviewed: true, reservationDataReviewed: true, ambiguityReviewed: true, createContinuityReviewed: true,
+  };
+  const evidence = {
+    authority: "repo_guardian", captureKey: parsed.key, attemptRef: lifecycleAttempt,
+    turn: parsed.turn, object: report.evaluations[0].candidate.object,
+    rule: "createLateralAdmission", ruleVersion: 2, decisionId: parsed.events[0].id,
+    captureSha256: report.lateral!.fingerprints.capture, originalDigest: report.lateral!.fingerprints.original,
+    contextRef: observations.before.id, contextSha256: observations.before.artifactSha256,
+    contextStateSha256: hash(JSON.stringify(observations.before.state)),
+    inputSha256: original.inputSha256, subject: "lateral_admission", reviews: [finding],
+  };
+  const admit = (body: unknown) => ({ evidence: body, guardianSha256: hash(JSON.stringify(body)) });
+  return { args, evidence, finding, admit, report };
+}
+
+describe("contrato de evidencia Developer v1", () => {
+  it("LAB-06 sintético conserva Create, deriva el intermedio y deja pendientes significado y efecto", () => {
+    const { capture, observations } = lifecycleFixture();
+    Object.assign(capture.events[3].fields, { kb: "unsafe", outcome: "failsafe" });
+    const replies = ["persist_suggestion", "emit_web"].map((point, index) => ({
+      id: `${capture.key}.${index + 5}`, event: "reply", point,
+      fields: { outgoingMessageId: hash("reply"), persistence: "persisted", emission: "returned" },
+    }));
+    const parsed = parseCapture({ ...capture, events: [...capture.events, ...replies] });
+    const pair = { ...observations, accreditation: undefined, window: { ...observations.window, isolation: "unverified" } };
+    const view = developerObservation(parsed, undefined, pair, hash(JSON.stringify(pair)));
+    assert.partialDeepStrictEqual(view, {
+      attemptRef: lifecycleAttempt, turn: parsed.turn, operationalAuthorization: false,
+      execution: { linkage: "linked", ruleConformance: "verified", outcome: "failsafe", kb: "unsafe",
+        decisionId: capture.events[0].id, requestId: capture.events[1].id, receiptId: capture.events[2].id,
+        category: "amenities_info", writeOutcome: "modified", protectedRequest: "untouched",
+        plan: { missingField: "roomType" }, replies: [{ point: "persist_suggestion" }, { point: "emit_web" }] },
+      conservation: { continuity: "verified", intermediate: "derived", guardContinuity: "verified",
+        endpoints: { before: pair.before.id, after: pair.after.id },
+        fields: { reservationSlots: "conserved", activeFlow: "conserved", desiredAction: "conserved",
+          activeReservationContext: "conserved", conversationFocus: "conserved", createDraftRevision: "absent",
+          lastCategory: "changed" } },
+      semantic: { status: "pending", originalStatus: "unavailable" },
+      formal: { isolation: "unverified", provenanceVerified: false, effect: false,
+        evaluations: [{ application: "unknown", verdict: "indeterminate", candidate: { requested: {}, conserved: [] } }] },
+    });
+    assert.equal(view.execution.operations?.length, 3);
+    assert.deepEqual(view.execution.operations?.map(item => item.outcome), ["matched_without_modification", "modified", "modified"]);
+    assert.equal(Object.keys(view.execution.plan!.conditions).length, 17);
+    assert.equal(view.fingerprints.report, hash(JSON.stringify(evaluateCapture(parsed, undefined, pair, hash(JSON.stringify(pair))))));
+    assert.ok(!Object.hasOwn(view, "verdict"));
+  });
+
+  for (const isolation of ["exclusive", "unverified", "competing_writer"]) {
+    for (const verified of [true, false]) {
+      for (const continuous of [true, false]) {
+        it(`mantiene la fórmula causal ${isolation}, procedencia ${verified}, continuidad ${continuous}`, () => {
+          const { capture, observations, administrative } = lifecycleFixture();
+          observations.window.isolation = isolation;
+          if (!continuous) administrative[8].idempotent = true;
+          const parsed = parseCapture(capture);
+          observations.accreditation.captureSha256 = hash(JSON.stringify(parsed));
+          const pin = verified ? hash(JSON.stringify(observations)) : undefined;
+          const report = evaluateCapture(parsed, undefined, observations, pin);
+          const view = developerObservation(parsed, undefined, observations, pin);
+          const effect = verified && continuous && isolation === "exclusive";
+          assert.equal(view.conservation.continuity, continuous ? "verified" : "unestablished");
+          assert.equal(view.formal.provenanceVerified, verified);
+          assert.equal(view.formal.isolation, verified || isolation === "competing_writer" ? isolation : "unverified");
+          assert.equal(view.formal.effect, effect);
+          assert.equal(view.formal.evaluations[0].application, effect ? "applied" : "unknown");
+          assert.deepEqual(view.formal.evaluations[0].candidate, report.evaluations[0].candidate);
+          assert.equal(view.fingerprints.report, hash(JSON.stringify(report)));
+          assert.equal(view.operationalAuthorization, false);
+        });
+      }
+    }
+  }
+
+  for (const scenario of ["duplicate_receipt", "early_receipt", "extra_patch", "foreign_guard",
+    "early_after", "absent_document", "unknown_field", "changed_slot", "foreign_attempt"]) {
+    it(`preserva los hechos acreditables ante ${scenario}`, () => {
+      const { capture, observations, administrative } = lifecycleFixture();
+      const events = structuredClone(capture.events);
+      const after = observations.after;
+      switch (scenario) {
+        case "duplicate_receipt": events.splice(3, 0, structuredClone(events[2])); break;
+        case "early_receipt": [events[1], events[2]] = [events[2], events[1]]; break;
+        case "extra_patch": {
+          const extra = structuredClone(events[1]);
+          extra.operationId = `${capture.key}.5`;
+          events.push(extra);
+          break;
+        }
+        case "foreign_guard": administrative[9].guard = "other"; break;
+        case "early_after": after.at = at(7); break;
+        case "absent_document": after.state = projectLateralDocument(null); break;
+        case "unknown_field": after.state.fields.reservationSlots = { status: "unknown" }; break;
+        case "changed_slot": after.state.fields.reservationSlots = { status: "known", type: "object", digest: hash("new slots") }; break;
+        case "foreign_attempt": after.attemptRef = "77000000-0000-4000-8000-000000000002"; break;
+      }
+      events.forEach((event, index) => { event.id = `${capture.key}.${index + 1}`; });
+      const parsed = parseCapture({ ...capture, events });
+      observations.accreditation.captureSha256 = hash(JSON.stringify(parsed));
+      const view = developerObservation(parsed, undefined, observations, hash(JSON.stringify(observations)));
+      assert.equal(view.formal.effect, false);
+      assert.equal(view.execution.decisionId, events[0].id);
+      assert.ok(view.formal.evaluations.every(item => item.application === "unknown"));
+      if (scenario === "foreign_guard" || scenario === "extra_patch") assert.equal(view.formal.isolation, "competing_writer");
+      if (scenario === "early_after" || scenario === "foreign_attempt") {
+        assert.equal(view.conservation.observations, "rejected");
+        assert.equal(view.conservation.readings, undefined);
+        assert.equal(view.execution.writeOutcome, "modified");
+      } else {
+        assert.equal(view.conservation.fields?.reservationSlots, scenario === "changed_slot" ? "changed" :
+          ["absent_document", "unknown_field"].includes(scenario) ? "unknown" : "conserved");
+      }
+      if (scenario.endsWith("receipt")) assert.equal(view.execution.receiptId, undefined);
+    });
+  }
+
+  it("FIX01: una revisión admitida no convierte la captura ni sus derivados en fuente hotelera", () => {
+    const { args, evidence, admit } = reviewFixture(true);
+    const [capture] = args;
+    const plan = capture.events[0];
+    const reply = capture.events[4];
+    const factual = { ...evidence, subject: "answer_content" };
+    assert.equal(developerObservation(...args, admit(evidence)).semantic.status, "supported");
+    const sources = [
+      { ref: "capture", digest: evidence.captureSha256 },
+      { ref: "hotel-alias", digest: evidence.captureSha256 },
+      { ref: "planner-copy", digest: hash(JSON.stringify(plan.fields)) },
+      { ref: "answer", digest: hash(JSON.stringify(reply)) },
+      { ref: "hotel-export", digest: hash(JSON.stringify({ response: reply.fields })) },
+      { ref: "alternate-record", digest: hash(JSON.stringify({ rule: plan.fields, answer: reply.fields })) },
+      { ref: "unverified-hotel", digest: hash("unverified record") },
+    ];
+    for (const item of sources) {
+      const hotelSource = { source: "admitted_hotel_record", ...item, replyId: reply.id };
+      const view = developerObservation(...args, admit({ ...factual, hotelSource }));
+      assert.partialDeepStrictEqual(view.semantic, { status: "pending", reason: "hotel_source_required" }, item.ref);
+      assert.equal(view.operationalAuthorization, false);
+    }
+  });
+
+  it("vincula la revisión al original, la regla, el objeto, la decisión y el contexto previo independientes", () => {
+    const { args, evidence, finding, admit, report } = reviewFixture();
+    const review = (body: unknown) => developerObservation(...args, admit(body));
+    const supported = review(evidence);
+    assert.partialDeepStrictEqual(supported.semantic, { status: "supported", subject: "lateral_admission",
+      unitIds: ["u1"], contextRef: evidence.contextRef, reviews: [{ reviewRef: "review-1" }] });
+    const proposed = review({ ...evidence, subject: "proposed_conservation" });
+    assert.partialDeepStrictEqual(proposed.semantic, { subject: "proposed_conservation", status: "supported" });
+    assert.deepEqual(proposed.formal, supported.formal);
+    const negative = { ...finding, reviewRef: "review-2", conclusion: "contradicted", reasonRef: "conflict" };
+    assert.equal(review({ ...evidence, reviews: [negative] }).semantic.status, "contradicted");
+    for (const reviews of [[finding, negative], [negative, finding], [{ ...finding, conclusion: "disputed" }]]) {
+      assert.equal(review({ ...evidence, reviews }).semantic.status, "disputed");
+    }
+    for (const override of [
+      { captureKey: hash("foreign") }, { attemptRef: "77000000-0000-4000-8000-000000000002" },
+      { turn: { ...evidence.turn, turnId: hash("other") } }, { object: { ...evidence.object, conversationId: hash("other") } },
+      { decisionId: args[0].events[1].id }, { ruleVersion: 1 }, { captureSha256: hash("other") },
+      { originalDigest: hash("other") }, { contextRef: args[2].after.id }, { contextSha256: hash("other") },
+      { inputSha256: hash("other") }, { contextStateSha256: hash("altered") }, { subject: "answer_content" }, { reviews: [] },
+      ...[{ unitIds: ["unknown"] }, { unitIds: ["u1", "u1"] }, { source: "planner" },
+        { reviewerRef: "mhFlowGraph.plan" }, { reviewRef: evidence.contextRef }, { reviewRef: evidence.decisionId },
+        { reasonRef: evidence.contextRef }, { reasonRef: finding.reviewRef }, { dependenciesReviewed: false }, { ambiguityReviewed: false },
+        { reservationDataReviewed: false }, { createContinuityReviewed: false }]
+        .map(change => ({ reviews: [{ ...finding, ...change }] })),
+    ]) assert.equal(review({ ...evidence, ...override }).semantic.status, "pending", JSON.stringify(override));
+    const [capture, original, observations, pin, proof] = args;
+    const approved = admit(evidence);
+    assert.equal(developerObservation(...args, { ...approved, guardianSha256: hash("foreign") }).semantic.status, "pending");
+    for (const change of [{ attemptRef: "77000000-0000-4000-8000-000000000002" }, { status: "invalid" },
+      { output: { ...original.output, message: "other" } }, { inputSha256: hash("other") }]) {
+      const changed = { ...original, ...change };
+      const record = { ...proof.evidence, originalSha256: hash(JSON.stringify(changed)) };
+      const relabeled = { ...proof, evidence: record, guardianSha256: hash(JSON.stringify(record)) };
+      assert.equal(developerObservation(capture, changed, observations, pin, relabeled, approved).semantic.status, "pending");
+    }
+    const altered = { ...proof, exportedInput: { ...capture.input, allowedContext: "other" } };
+    assert.equal(developerObservation(capture, original, observations, pin, altered, approved).semantic.status, "pending");
+    const ambiguous = structuredClone(original);
+    ambiguous.output.globalUncertainty = ["unresolved intent"];
+    ambiguous.output.status = "partial";
+    const bound = { ...proof.evidence, originalSha256: hash(JSON.stringify(ambiguous)) };
+    const revised = { ...proof, evidence: bound, guardianSha256: hash(JSON.stringify(bound)) };
+    const rebound = evaluateCapture(capture, ambiguous, observations, pin, revised);
+    const disputed = admit({ ...evidence, originalDigest: rebound.lateral?.fingerprints.original });
+    assert.equal(developerObservation(capture, ambiguous, observations, pin, revised, disputed).semantic.status, "disputed");
+    const candidate = supported.formal.evaluations[0];
+    assert.deepEqual(candidate.candidate, report.evaluations[0].candidate);
+    assert.deepEqual(candidate.rejectedEvidence, report.evaluations[0].audit.rejectedEvidence);
+    assert.deepEqual(candidate.candidate.requested, {});
+    assert.equal(candidate.candidate.phase, "unknown");
+    assert.equal(candidate.verdict, "indeterminate");
+    for (const reason of ["change_not_declared", "phase_unknown", "focus_basis_unestablished_or_disputed"]) {
+      assert.ok(candidate.obligations.some(item => item.status === "pending" && item.reason === reason), reason);
+    }
+    const unsigned = developerObservation(capture, original, observations, undefined, proof, approved);
+    assert.equal(unsigned.semantic.status, "supported");
+    assert.equal(unsigned.formal.effect, false);
+    assert.deepEqual(unsigned.formal.evaluations[0].candidate.conserved, []);
+    assert.equal(unsigned.formal.evaluations[0].application, "unknown");
+    assert.equal(unsigned.fingerprints.report, hash(JSON.stringify(evaluateCapture(capture, original, observations, undefined, proof))));
   });
 });

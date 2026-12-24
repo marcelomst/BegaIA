@@ -7,7 +7,7 @@ import {
 } from "../../../lib/experimental/sinRda/capture";
 import { validateSinV2 } from "../sin-v2/validator";
 import { digestSinV2 } from "./rules/evaluate";
-import { VERSION, stateFacets, type Candidate, type Envelope, type Evidence } from "./rules/conversational-transition/contract";
+import { VERSION, candidateSchema, stateFacets, type Candidate, type Envelope, type Evidence } from "./rules/conversational-transition/contract";
 import { digestCandidate, evaluateTransition } from "./rules/conversational-transition/evaluate";
 
 const hex = z.string().regex(/^[a-f0-9]{64}$/);
@@ -718,4 +718,178 @@ export function evaluateCapture(
     } } : {}),
     ...(cycle ? { lifecycle: cycle } : {}),
     decisionIds: decisions.map(event => event.id), originalStatus: original.status, operationalAuthorization: false, evaluations };
+}
+
+// Guardian binds this independent review package separately from the planner trace.
+const reviewPackage = z.strictObject({
+  authority: z.literal("repo_guardian"), captureKey: hex, attemptRef: attemptRefSchema,
+  turn: turnKey, object: candidateSchema.shape.object,
+  rule: decisionFields.shape.rule, ruleVersion: decisionFields.shape.version,
+  decisionId: z.string(), captureSha256: hex, originalDigest: z.string().min(1),
+  contextRef: token, contextSha256: hex, contextStateSha256: hex, inputSha256: hex,
+  subject: z.enum(["lateral_admission", "proposed_conservation", "answer_content"]),
+  reviews: z.array(z.strictObject({
+    reviewRef: token, source: z.literal("independent_review"), reviewerRef: token,
+    unitIds: z.array(z.string().min(1)).min(1), conclusion: z.enum(["supported", "contradicted", "disputed"]),
+    reasonRef: token, dependenciesReviewed: z.literal(true), reservationDataReviewed: z.literal(true),
+    ambiguityReviewed: z.literal(true), createContinuityReviewed: z.literal(true),
+  })).min(1),
+  hotelSource: z.strictObject({ source: z.literal("admitted_hotel_record"), ref: token, digest: hex, replyId: z.string() }).optional(),
+});
+
+type ReviewAdmission = { evidence: unknown; guardianSha256: string };
+type Report = ReturnType<typeof evaluateCapture>;
+type Capture = ReturnType<typeof parseCapture>;
+type Readings = z.infer<typeof lifecyclePair>;
+
+function reviewSemantics(capture: Capture, report: Report, raw: unknown, readings?: Readings, proof?: ReviewAdmission) {
+  const lateral = report.lateral;
+  const originalDigest = lateral?.fingerprints.original;
+  const pending = (reason: string) => ({ status: "pending" as const, reason });
+  if (!capture.lifecycle || report.originalStatus !== "available" || !originalDigest) return pending("own_original_required");
+  if (!proof) return pending("independent_review_required");
+  const parsed = reviewPackage.safeParse(proof.evidence);
+  if (!parsed.success || hash(JSON.stringify(proof.evidence)) !== proof.guardianSha256) return pending("review_not_admitted");
+  const review = parsed.data;
+  const decision = lateral.plan;
+  const plan = decisionFields.safeParse(decision?.fields);
+  if (!decision || !plan.success || !Object.values(plan.data.conditions).every(Boolean) || plan.data.kind !== "informational_lateral" || capture.truncated ||
+      report.decisionIds.length !== 1 || review.captureKey !== capture.key ||
+      review.attemptRef !== capture.lifecycle.attemptRef || !sameTurn(review.turn, capture.turn) ||
+      review.object.hotelId !== capture.turn.hotelId || review.object.conversationId !== capture.turn.conversationId ||
+      review.captureSha256 !== lateral.fingerprints.capture || review.originalDigest !== originalDigest ||
+      review.decisionId !== decision.id || review.rule !== plan.data.rule || review.ruleVersion !== plan.data.version) {
+    return pending("review_scope_mismatch");
+  }
+  // Only the independently recorded pre-turn state can ground Create continuity.
+  const prior = readings?.before;
+  const record = generation.parse(raw);
+  if (!prior || prior.state.document !== "present" || prior.id !== review.contextRef ||
+      prior.artifactSha256 !== review.contextSha256 || hash(JSON.stringify(prior.state)) !== review.contextStateSha256 ||
+      prior.state.rda.activeFlow !== "reservation" ||
+      prior.state.rda.desiredAction !== "create" || prior.state.rda.focus?.action !== "create" ||
+      prior.state.rda.focus.domain !== "reservation" || review.inputSha256 !== record.inputSha256) {
+    return pending("prior_context_unestablished");
+  }
+  // A pinned review authenticates the reviewer's claim only. This offline contract
+  // has no independent admission for a hotel record or its lineage.
+  if (review.subject === "answer_content") return pending("hotel_source_required");
+  const sin = validateSinV2(record.output).output;
+  if (!sin?.units.length) return pending("units_unavailable");
+  // A subset could omit a conflicting instruction or a dependency of another unit.
+  const ids = sin.units.map(unit => unit.id).sort();
+  const refs = new Set(review.reviews.map(item => item.reviewRef));
+  if (refs.size !== review.reviews.length) return pending("duplicate_review_ref");
+  const reserved = new Set([prior.id, decision.id, plan.data.author, plan.data.rule, capture.key,
+    readings?.window.provenanceRef, readings?.after.id, review.hotelSource?.ref, ...capture.events.map(event => event.id)]);
+  for (const item of review.reviews) {
+    if ([item.reviewRef, item.reasonRef, item.reviewerRef].some(ref => reserved.has(ref)) ||
+        refs.has(item.reasonRef) || refs.has(item.reviewerRef) || item.reviewerRef === item.reasonRef ||
+        !same([...item.unitIds].sort(), ids)) return pending("circular_or_unbound_review");
+  }
+  const conclusions = new Set(review.reviews.map(item => item.conclusion));
+  const ambiguous = sin.status !== "complete" || !!sin.globalUncertainty?.length ||
+    sin.units.some(unit => unit.status !== "interpreted" || unit.uncertainty.length || unit.referent.resolution === "ambiguous");
+  const disputed = ambiguous || conclusions.size > 1 || conclusions.has("disputed");
+  return {
+    subject: review.subject, status: disputed ? "disputed" : review.reviews[0].conclusion,
+    reason: ambiguous ? "ambiguous_original" : disputed ? "contested_review" : "independent_review",
+    decisionId: decision.id, ruleVersion: review.ruleVersion, contextRef: prior.id, contextSha256: prior.artifactSha256,
+    reviewSha256: proof.guardianSha256, unitIds: ids,
+    inputSha256: review.inputSha256, contextStateSha256: review.contextStateSha256,
+    reviews: review.reviews.map(({ reviewRef, reviewerRef, reasonRef, conclusion }) =>
+      ({ reviewRef, reviewerRef, reasonRef, conclusion })),
+  };
+}
+
+// In custody, reject inconsistent document bindings even without a causal attestation.
+// Matching these references never establishes the scope of the writer inventory.
+function conflictsWithInventory(capture: Capture, readings: Readings) {
+  const proof = readings.accreditation;
+  if (!proof) return false;
+  const writer = capture.lifecycle?.writer;
+  return !writer || proof.captureSha256 !== hash(JSON.stringify(capture)) ||
+    proof.instanceRef !== writer.instanceRef || proof.buildRef !== writer.buildRef ||
+    proof.buildRef !== hash(readings.executableRevision) ||
+    proof.beforeArtifactSha256 !== readings.before.artifactSha256 ||
+    proof.afterArtifactSha256 !== readings.after.artifactSha256 ||
+    proof.reviewRef !== readings.window.provenanceRef || proof.writersEvidenceRef === proof.endpointsEvidenceRef;
+}
+
+// This projection consumes the completed audit. Its observations never enter RDA evidence.
+export function developerObservation(
+  ...args: [...Parameters<typeof evaluateCapture>, review?: ReviewAdmission]
+) {
+  const [capture, raw, observed, guardianSha256, accreditation, review] = args;
+  const report = evaluateCapture(capture, raw, observed, guardianSha256, accreditation);
+  const { lateral, lifecycle } = report;
+  const parsed = lifecycle?.observations === "observed" ? lifecyclePair.parse(observed) : undefined;
+  const pair = parsed ?? lateral?.snapshots?.pair;
+  const plan = decisionFields.safeParse(lateral?.plan?.fields).data;
+  const outcome = outcomeFields.safeParse(lateral?.outcome?.fields).data;
+  const linked = lateral?.status === "linked";
+  const contradictoryProvenance = !!parsed?.accreditation &&
+    (guardianSha256 === undefined ? conflictsWithInventory(capture, parsed) : !lifecycle?.provenanceVerified);
+  const semantic = reviewSemantics(capture, report, raw, contradictoryProvenance ? undefined : parsed, review);
+  const endpoints = pair && {
+    before: { id: pair.before.id, at: pair.before.at, artifactSha256: pair.before.artifactSha256 },
+    after: { id: pair.after.id, at: pair.after.at, artifactSha256: pair.after.artifactSha256 },
+  };
+  const allConditions = plan && Object.values(plan.conditions).every(Boolean);
+  const ruleVerified = linked && allConditions && plan.categoryPatchEligible && plan.kind === "informational_lateral" &&
+    plan.kb === "query" && plan.onKbMiss === "failsafe" && !!plan.missingField &&
+    (outcome?.outcome === "kb" && outcome.kb === "accepted" ||
+      outcome?.outcome === "failsafe" && ["unsafe", "rejected", "error", "empty"].includes(outcome.kb));
+  const evaluations = report.evaluations.map(({ requestId, candidateDigest, candidate, audit }) => ({
+    requestId, candidateDigest, candidate, application: candidate.application, ...audit,
+  }));
+  return {
+    version: "sin-rda-developer-observation-v1" as const,
+    captureKey: capture.key, attemptRef: lifecycle?.attemptRef, turn: report.turn,
+    object: { hotelId: report.turn.hotelId, conversationId: report.turn.conversationId, kind: "conversation_state" },
+    evaluatorRevision: { instrument, transition: VERSION, projection: 1 },
+    executableRevision: pair?.executableRevision,
+    fingerprints: {
+      capture: lateral?.fingerprints.capture ?? hash(JSON.stringify(capture)),
+      observations: lateral?.fingerprints.observations ?? (observed === undefined ? undefined : hash(JSON.stringify(observed))),
+      original: lateral?.fingerprints.original, report: hash(JSON.stringify(report)),
+    },
+    observationsRef: pair?.window.provenanceRef,
+    contradictoryProvenance,
+    semantic: {
+      original: lifecycle && report.originalStatus === "available" ? "accredited" : "pending",
+      originalStatus: report.originalStatus, originalDigest: lifecycle ? lateral?.fingerprints.original : undefined,
+      ...semantic,
+    },
+    execution: {
+      decisionId: lateral?.plan?.id, linkage: lateral?.status ?? "unknown", kind: plan?.kind ?? "unknown",
+      ruleConformance: ruleVerified ? "verified" : "unknown", plan,
+      coverage: report.coverage, category: linked ? lateral.update?.category : undefined,
+      outcomeId: lateral?.outcome?.id, outcome: outcome?.outcome, kb: outcome?.kb, patchResult: outcome?.patchResult,
+      requestId: lateral?.requestId, operationId: lateral?.operationId, receiptId: lateral?.receiptId,
+      writeOutcome: lateral?.writeOutcome ?? "unknown", update: lateral?.update,
+      protectedRequest: lateral?.protectedRequest,
+      operations: lifecycle?.operations.map(({ request, receipt, read, result, outcome }) => ({
+        phase: request.phase, requestId: request.id, receiptId: receipt?.id, readId: read?.id, resultId: result?.id, outcome,
+      })),
+      replies: capture.events.filter(event => event.event === "reply").map(({ id, point, fields }) => ({
+        id, point, outgoingMessageId: hex.safeParse(fields.outgoingMessageId).data,
+        persistence: token.safeParse(fields.persistence).data ?? "unknown", emission: token.safeParse(fields.emission).data ?? "unknown",
+      })),
+    },
+    conservation: {
+      observations: lifecycle?.observations ?? lateral?.snapshots?.status ?? "pending",
+      endpoints: lifecycle?.endpoints, readings: endpoints, fields: lifecycle?.fields ?? lateral?.snapshots?.fields,
+      anchor: capture.lateral && { ref: "capture.lateral.anchor", at: capture.lateral.anchor.updatedAt,
+        document: capture.lateral.anchor.document, fields: capture.lateral.anchor.fields },
+      guardContinuity: lifecycle?.guardContinuity, continuity: lifecycle?.continuity,
+      inspections: lifecycle?.inspections.map(({ id, stage, guard, at }) => ({ id, stage, guard, at })),
+      intermediate: lifecycle?.intermediate.status, derivation: lifecycle?.intermediate,
+    },
+    formal: {
+      isolation: lifecycle?.isolation, provenanceVerified: lifecycle?.provenanceVerified,
+      effect: lifecycle?.effect ?? lateral?.snapshots?.effect ?? false, evaluations,
+    },
+    operationalAuthorization: false as const,
+  };
 }
