@@ -12,6 +12,7 @@ import {
   releaseConversationOwnership,
 } from "@/lib/db/convState";
 import { runWithConversationOwnership } from "@/lib/ownership/conversationOwnershipContext";
+import { observeOwnershipResult, startGuestTurnLifecycle, withGuestTurnLifecycle } from "@/lib/experimental/sinRda/capture";
 import type {
   Conversation,
   GuestWebConversationGrant,
@@ -309,7 +310,8 @@ async function runWithGuestConversationOwnership<T>(input: {
   }
 
   const release = await releaseConversationOwnership(input.hotelId, input.conversationId, acquisition.guard)
-    .catch(() => ({ status: "uncertain" as const, reason: "release_exception" }));
+    .catch(() => observeOwnershipResult(input.hotelId, input.conversationId, "release",
+      { status: "uncertain" as const, reason: "release_exception" }));
   if (operationError) throw operationError;
   return {
     result: result as T,
@@ -323,9 +325,13 @@ export async function runAuthorizedGuestConversationTurn<T>(
   req: Request,
   operationId: string,
   operation: (authorization: AuthorizedGuestConversation) => Promise<T>,
+  observation?: {
+    sourceIdentity: (hotelId: string, conversationId: string) => string;
+    classify: (result: T) => "rejected" | "deduplicated" | "executed";
+  },
 ): Promise<GuestConversationOwnershipExecution<T>> {
   const initial = await authorizeGuestConversation(req, "conversation:write");
-  return runWithGuestConversationOwnership({
+  const run = () => runWithGuestConversationOwnership({
     hotelId: initial.hotelId,
     conversationId: initial.conversationId,
     writerKind: "guest_web_turn",
@@ -343,6 +349,16 @@ export async function runAuthorizedGuestConversationTurn<T>(
       return operation(current);
     },
   });
+  if (!observation || process.env.SIN_RDA_TURN_LIFECYCLE !== "1") return run();
+  let observer: ReturnType<typeof startGuestTurnLifecycle>;
+  try {
+    observer = startGuestTurnLifecycle(initial.hotelId, initial.conversationId,
+      observation.sourceIdentity(initial.hotelId, initial.conversationId),
+      { instanceId: GUEST_AUTH_WRITER_INSTANCE_ID, buildId: GUEST_AUTH_WRITER_BUILD_ID });
+  } catch {
+    return run();
+  }
+  return withGuestTurnLifecycle(observer, run, execution => observation.classify(execution.result));
 }
 
 export type GuestGrantRevocationResult = Readonly<{

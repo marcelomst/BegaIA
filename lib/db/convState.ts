@@ -1,5 +1,8 @@
 // Path: /root/begasist/lib/db/convState.ts
-import { observeWriteRequest, observeWriteResult, type WriteObservation } from "@/lib/experimental/sinRda/capture";
+import {
+  observeAdministrativeInspection, observeAdministrativeReceipt, observeAdministrativeRequest, observeOwnershipResult,
+  observeWriteRequest, observeWriteResult, type WriteObservation,
+} from "@/lib/experimental/sinRda/capture";
 import { getAstraDB } from "@/lib/astra/connection";
 import { normalizeSlots } from "@/lib/agents/helpers";
 import { log } from "node:console";
@@ -525,23 +528,36 @@ function isUncertainStorageError(error: unknown): boolean {
 async function inspectConversationOwnership(
   hotelId: string,
   conversationId: string,
+  evidence?: { stage: Parameters<typeof observeAdministrativeInspection>[2]; expected?: ConversationWriterGuard; adminOperationId?: string },
 ): Promise<ConversationOwnershipInspection> {
+  const report = (result: ConversationOwnershipInspection) => {
+    if (evidence) {
+      const guard = result.status === "owned" ? evidence.expected
+        ? sameWriterGuard(result.guard, evidence.expected) ? "expected" : "other"
+        : "present"
+        : result.status === "unowned" || result.status === "missing" ? "absent"
+          : result.status === "malformed" ? "malformed" : "unknown";
+      observeAdministrativeInspection(hotelId, conversationId, evidence.stage, result.status, guard,
+        "document" in result ? result.document : result.status === "missing" ? null : undefined, evidence.adminOperationId);
+    }
+    return result;
+  };
   let document: ConversationFlowState | null;
   try {
     document = await (col() as any).findOne({ _id: key(hotelId, conversationId) });
   } catch (error) {
-    return isUncertainStorageError(error)
+    return report(isUncertainStorageError(error)
       ? { status: "uncertain", reason: "read_timeout" }
-      : { status: "error", reason: "read_error" };
+      : { status: "error", reason: "read_error" });
   }
-  if (!document) return { status: "missing" };
+  if (!document) return report({ status: "missing" });
   if (document._id !== key(hotelId, conversationId) || document.hotelId !== hotelId || document.conversationId !== conversationId) {
-    return { status: "malformed", reason: "conversation_identity_mismatch" };
+    return report({ status: "malformed", reason: "conversation_identity_mismatch" });
   }
   const rawGuard = (document as any).conversationWriterGuard;
-  if (rawGuard === undefined) return { status: "unowned", document };
-  if (!isCanonicalWriterGuard(rawGuard)) return { status: "malformed", reason: "invalid_or_unknown_writer_guard" };
-  return { status: "owned", document, guard: rawGuard };
+  if (rawGuard === undefined) return report({ status: "unowned", document });
+  if (!isCanonicalWriterGuard(rawGuard)) return report({ status: "malformed", reason: "invalid_or_unknown_writer_guard" });
+  return report({ status: "owned", document, guard: rawGuard });
 }
 
 export function createConversationWriterGuard(input: {
@@ -574,54 +590,64 @@ export async function ensureConversationStateShell(
 ): Promise<{ status: "ready" } | { status: "uncertain"; reason: string } | { status: "error"; reason: string }> {
   const _id = key(hotelId, conversationId);
   let writeError: unknown;
+  let operation: ReturnType<typeof observeAdministrativeRequest>;
+  const report = <const T extends { status: string }>(result: T) =>
+    observeOwnershipResult(hotelId, conversationId, "shell", result, operation?.adminOperationId);
   try {
-    await (col() as any).updateOne(
-      { _id },
-      {
-        $setOnInsert: {
-          _id,
-          hotelId,
-          conversationId,
-          updatedAt: new Date().toISOString(),
-          updatedBy: "system",
-        },
+    const collection = col() as any;
+    const filter = { _id };
+    const update = {
+      $setOnInsert: {
+        _id,
+        hotelId,
+        conversationId,
+        updatedAt: new Date().toISOString(),
+        updatedBy: "system",
       },
-      { upsert: true },
-    );
+    };
+    operation = observeAdministrativeRequest(hotelId, conversationId, "shell", update);
+    const receipt = await collection.updateOne(filter, update, { upsert: true });
+    observeAdministrativeReceipt(operation, receipt);
   } catch (error) {
+    observeAdministrativeReceipt(operation, undefined, true);
     writeError = error;
   }
 
-  const inspection = await inspectConversationOwnership(hotelId, conversationId);
-  if (inspection.status === "unowned" || inspection.status === "owned") return { status: "ready" };
-  if (inspection.status === "malformed") return { status: "error", reason: inspection.reason };
-  if (inspection.status === "uncertain") return inspection;
-  if (inspection.status === "error") return inspection;
-  if (writeError && isUncertainStorageError(writeError)) return { status: "uncertain", reason: "shell_write_timeout" };
-  return { status: "error", reason: writeError ? "shell_write_error" : "shell_not_persisted" };
+  const inspection = await inspectConversationOwnership(hotelId, conversationId, { stage: "shell", adminOperationId: operation?.adminOperationId });
+  if (inspection.status === "unowned" || inspection.status === "owned") return report({ status: "ready" });
+  if (inspection.status === "malformed") return report({ status: "error", reason: inspection.reason });
+  if (inspection.status === "uncertain") return report(inspection);
+  if (inspection.status === "error") return report(inspection);
+  if (writeError && isUncertainStorageError(writeError)) return report({ status: "uncertain", reason: "shell_write_timeout" });
+  return report({ status: "error", reason: writeError ? "shell_write_error" : "shell_not_persisted" });
 }
 
 export async function assertConversationOwnership(
   hotelId: string,
   conversationId: string,
   expected: ConversationWriterGuard,
+  stage: "assert" | "before-acquire" | "after-acquire" = "assert",
+  adminOperationId?: string,
 ): Promise<ConversationOwnershipAssertionResult> {
-  if (!isCanonicalWriterGuard(expected)) return { status: "error", reason: "invalid_expected_guard" };
-  const inspection = await inspectConversationOwnership(hotelId, conversationId);
-  if (inspection.status === "missing" || inspection.status === "unowned") return { status: "unowned" };
-  if (inspection.status === "malformed") return inspection;
-  if (inspection.status === "uncertain") return inspection;
-  if (inspection.status === "error") return inspection;
-  if (sameWriterGuard(inspection.guard, expected)) return { status: "owned", guard: expected };
-  return { status: "occupied", owner: ownershipSummary(inspection.guard) };
+  const report = (result: ConversationOwnershipAssertionResult) =>
+    stage === "assert" ? observeOwnershipResult(hotelId, conversationId, "assert", result) : result;
+  if (!isCanonicalWriterGuard(expected)) return report({ status: "error", reason: "invalid_expected_guard" });
+  const inspection = await inspectConversationOwnership(hotelId, conversationId, { stage, expected, adminOperationId });
+  if (inspection.status === "missing" || inspection.status === "unowned") return report({ status: "unowned" });
+  if (inspection.status === "malformed") return report(inspection);
+  if (inspection.status === "uncertain") return report(inspection);
+  if (inspection.status === "error") return report(inspection);
+  if (sameWriterGuard(inspection.guard, expected)) return report({ status: "owned", guard: expected });
+  return report({ status: "occupied", owner: ownershipSummary(inspection.guard) });
 }
 
 export async function resolveConversationOwnershipAttempt(
   hotelId: string,
   conversationId: string,
   attempted: ConversationWriterGuard,
+  adminOperationId?: string,
 ): Promise<ConversationOwnershipAcquireResult> {
-  const assertion = await assertConversationOwnership(hotelId, conversationId, attempted);
+  const assertion = await assertConversationOwnership(hotelId, conversationId, attempted, "after-acquire", adminOperationId);
   if (assertion.status === "owned") return { status: "acquired", guard: attempted, idempotent: true };
   if (assertion.status === "occupied") return assertion;
   if (assertion.status === "uncertain") return assertion;
@@ -635,42 +661,48 @@ export async function acquireConversationOwnership(
   conversationId: string,
   attempted: ConversationWriterGuard,
 ): Promise<ConversationOwnershipAcquireResult> {
-  if (!isCanonicalWriterGuard(attempted)) return { status: "error", reason: "invalid_attempted_guard" };
+  let operation: ReturnType<typeof observeAdministrativeRequest>;
+  const report = <const T extends { status: string; idempotent?: boolean }>(result: T) =>
+    observeOwnershipResult(hotelId, conversationId, "acquire", result, operation?.adminOperationId);
+  if (!isCanonicalWriterGuard(attempted)) return report({ status: "error", reason: "invalid_attempted_guard" });
   const shell = await ensureConversationStateShell(hotelId, conversationId);
-  if (shell.status !== "ready") return shell;
+  if (shell.status !== "ready") return report(shell);
 
-  const before = await assertConversationOwnership(hotelId, conversationId, attempted);
-  if (before.status === "owned") return { status: "acquired", guard: attempted, idempotent: true };
-  if (before.status === "occupied" || before.status === "uncertain") return before;
-  if (before.status === "malformed") return { status: "error", reason: before.reason };
-  if (before.status === "error") return before;
+  const before = await assertConversationOwnership(hotelId, conversationId, attempted, "before-acquire");
+  if (before.status === "owned") return report({ status: "acquired", guard: attempted, idempotent: true });
+  if (before.status === "occupied" || before.status === "uncertain") return report(before);
+  if (before.status === "malformed") return report({ status: "error", reason: before.reason });
+  if (before.status === "error") return report(before);
 
   let writeError: unknown;
   try {
-    await (col() as any).updateOne(
-      {
-        _id: key(hotelId, conversationId),
-        hotelId,
-        conversationId,
-        conversationWriterGuard: { $exists: false },
+    const collection = col() as any;
+    const filter = {
+      _id: key(hotelId, conversationId),
+      hotelId,
+      conversationId,
+      conversationWriterGuard: { $exists: false },
+    };
+    const update = {
+      $set: {
+        conversationWriterGuard: attempted,
+        updatedAt: new Date().toISOString(),
+        updatedBy: "system",
       },
-      {
-        $set: {
-          conversationWriterGuard: attempted,
-          updatedAt: new Date().toISOString(),
-          updatedBy: "system",
-        },
-      },
-    );
+    };
+    operation = observeAdministrativeRequest(hotelId, conversationId, "acquire", update);
+    const receipt = await collection.updateOne(filter, update);
+    observeAdministrativeReceipt(operation, receipt);
   } catch (error) {
+    observeAdministrativeReceipt(operation, undefined, true);
     writeError = error;
   }
 
-  const resolved = await resolveConversationOwnershipAttempt(hotelId, conversationId, attempted);
-  if (resolved.status === "acquired") return { ...resolved, idempotent: false };
-  if (resolved.status === "occupied") return resolved;
-  if (writeError && !isUncertainStorageError(writeError)) return { status: "error", reason: "acquire_write_error" };
-  return { status: "uncertain", reason: writeError ? "acquire_write_timeout" : "acquire_not_observable" };
+  const resolved = await resolveConversationOwnershipAttempt(hotelId, conversationId, attempted, operation?.adminOperationId);
+  if (resolved.status === "acquired") return report({ ...resolved, idempotent: false });
+  if (resolved.status === "occupied") return report(resolved);
+  if (writeError && !isUncertainStorageError(writeError)) return report({ status: "error", reason: "acquire_write_error" });
+  return report({ status: "uncertain", reason: writeError ? "acquire_write_timeout" : "acquire_not_observable" });
 }
 
 export async function releaseConversationOwnership(
@@ -678,35 +710,43 @@ export async function releaseConversationOwnership(
   conversationId: string,
   owned: ConversationWriterGuard,
 ): Promise<ConversationOwnershipReleaseResult> {
-  if (!isCanonicalWriterGuard(owned)) return { status: "error", reason: "invalid_owned_guard" };
+  let operation: ReturnType<typeof observeAdministrativeRequest>;
+  const report = <const T extends { status: string; idempotent?: boolean }>(result: T) =>
+    observeOwnershipResult(hotelId, conversationId, "release", result, operation?.adminOperationId);
+  if (!isCanonicalWriterGuard(owned)) return report({ status: "error", reason: "invalid_owned_guard" });
   let writeError: unknown;
   try {
-    await (col() as any).updateOne(
-      {
-        _id: key(hotelId, conversationId),
-        hotelId,
-        conversationId,
-        ...writerGuardIdentityFilter(owned),
-      },
-      {
-        $unset: { conversationWriterGuard: true },
-        $set: { updatedAt: new Date().toISOString(), updatedBy: "system" },
-      },
-    );
+    const collection = col() as any;
+    const filter = {
+      _id: key(hotelId, conversationId),
+      hotelId,
+      conversationId,
+      ...writerGuardIdentityFilter(owned),
+    };
+    const update = {
+      $unset: { conversationWriterGuard: true },
+      $set: { updatedAt: new Date().toISOString(), updatedBy: "system" },
+    };
+    operation = observeAdministrativeRequest(hotelId, conversationId, "release", update);
+    const receipt = await collection.updateOne(filter, update);
+    observeAdministrativeReceipt(operation, receipt);
   } catch (error) {
+    observeAdministrativeReceipt(operation, undefined, true);
     writeError = error;
   }
 
-  const inspection = await inspectConversationOwnership(hotelId, conversationId);
-  if (inspection.status === "missing" || inspection.status === "unowned") return { status: "released" };
-  if (inspection.status === "malformed") return { status: "error", reason: inspection.reason };
-  if (inspection.status === "uncertain") return inspection;
-  if (inspection.status === "error") return inspection;
+  const inspection = await inspectConversationOwnership(hotelId, conversationId, {
+    stage: "after-release", expected: owned, adminOperationId: operation?.adminOperationId,
+  });
+  if (inspection.status === "missing" || inspection.status === "unowned") return report({ status: "released" });
+  if (inspection.status === "malformed") return report({ status: "error", reason: inspection.reason });
+  if (inspection.status === "uncertain") return report(inspection);
+  if (inspection.status === "error") return report(inspection);
   if (!sameWriterGuard(inspection.guard, owned)) {
-    return { status: "not_owner", owner: ownershipSummary(inspection.guard) };
+    return report({ status: "not_owner", owner: ownershipSummary(inspection.guard) });
   }
-  if (writeError && !isUncertainStorageError(writeError)) return { status: "error", reason: "release_write_error" };
-  return { status: "uncertain", reason: writeError ? "release_write_timeout" : "release_not_observable" };
+  if (writeError && !isUncertainStorageError(writeError)) return report({ status: "error", reason: "release_write_error" });
+  return report({ status: "uncertain", reason: writeError ? "release_write_timeout" : "release_not_observable" });
 }
 
 function pendingCancellationIdentityFilter(

@@ -1,5 +1,13 @@
 // Path: test/unit/convState.conversationOwnership.spec.ts
 
+import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  claimGuestTurnLifecycle, observeGraphInvocation, startGuestTurnLifecycle, withGuestTurnLifecycle,
+  withTurnObservation, withoutTurnObservation, type Capture,
+} from "@/lib/experimental/sinRda/capture";
+import { readEvidence } from "@/lib/experimental/sinRda/spool";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 type Doc = Record<string, any>;
@@ -180,6 +188,158 @@ describe("conv_state conversation ownership foundation", () => {
     astra.returnZeroWithoutUpsert = false;
     astra.nextFindError = null;
     installStatefulAstra();
+  });
+
+  it.each(["insert", "existing", "idempotent", "acquire-lost-receipt", "acquire-uncertain", "release-uncertain", "release-no-match", "receipt-absent", "receipt-conflicting", "lost", "spool-unavailable"] as const)(
+    "preserves storage calls and records administrative evidence for %s", async scenario => {
+      const hotelId = "hotel-a";
+      const conversationId = "conv-observed";
+      const sourceId = `guest:${"a".repeat(64)}`;
+      const directory = await mkdtemp(join(tmpdir(), "sin-rda-admin-"));
+      const expected = guard("observed");
+      const other = guard("unrelated");
+      const _id = `${hotelId}:${conversationId}`;
+
+      async function run(enabled: boolean) {
+        const env = {
+          SIN_RDA_CAPTURE: "1", SIN_RDA_TURN_LIFECYCLE: enabled ? "1" : "0",
+          SIN_RDA_DIRECTORY: scenario === "spool-unavailable" ? join(directory, "missing") : directory,
+          SIN_RDA_HOTEL_ID: hotelId, SIN_RDA_CONVERSATION_ID: conversationId,
+          LAB_CREATE_LATERAL_ENABLED: "1", LAB_CREATE_LATERAL_HOTEL_ID: hotelId,
+          LAB_CREATE_LATERAL_CONVERSATION_ID: conversationId, LAB_CREATE_LATERAL_MESSAGE_ID: sourceId,
+        };
+        for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+        astra.docs.clear();
+        if (scenario !== "insert") astra.docs.set(_id, {
+          _id, hotelId, conversationId, updatedAt: new Date().toISOString(),
+          ...(scenario === "idempotent" ? { conversationWriterGuard: expected } : {}),
+        });
+        astra.throwAfterGuardWrite = scenario === "acquire-lost-receipt";
+        astra.throwBeforeGuardWrite = scenario === "acquire-uncertain";
+        astra.throwBeforeGuardUnset = scenario === "release-uncertain";
+        vi.clearAllMocks();
+        installStatefulAstra();
+        if (scenario === "receipt-absent" || scenario === "receipt-conflicting") {
+          const write = astra.updateOne.getMockImplementation()!;
+          astra.updateOne.mockImplementationOnce(async (...args) => {
+            await write(...args);
+            return scenario === "receipt-absent" ? undefined : { matchedCount: 1, modifiedCount: 1, upsertedCount: 1 };
+          });
+        }
+        const observer = startGuestTurnLifecycle(hotelId, conversationId, sourceId);
+        expect(Boolean(observer)).toBe(enabled);
+        const result = await withGuestTurnLifecycle(observer, async () => {
+          const acquisition = await acquireConversationOwnership(hotelId, conversationId, expected);
+          if (acquisition.status !== "acquired") return { acquisition };
+          if (scenario === "lost") {
+            astra.docs.get(_id)!.conversationWriterGuard = other;
+          }
+          const assertion = await assertConversationOwnership(hotelId, conversationId, expected);
+          if (scenario === "release-no-match") delete astra.docs.get(_id)!.conversationWriterGuard;
+          const release = await releaseConversationOwnership(hotelId, conversationId, expected);
+          return { acquisition, assertion, release };
+        }, result => result.acquisition.status === "acquired" ? "executed" : "rejected");
+        return { result, writes: clone(astra.updateOne.mock.calls), reads: clone(astra.findOne.mock.calls),
+          order: [...astra.findOne.mock.invocationCallOrder.map(order => ({ order, method: "read" })),
+            ...astra.updateOne.mock.invocationCallOrder.map(order => ({ order, method: "write" }))]
+            .sort((a, b) => a.order - b.order).map(entry => entry.method) };
+      }
+
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2026-12-23T10:00:00.000Z"));
+      try {
+        const control = await run(false);
+        expect(await run(true)).toEqual(control);
+        if (scenario === "spool-unavailable") {
+          expect(await readdir(directory)).toEqual([]);
+          return;
+        }
+        await vi.waitFor(async () => expect(await readdir(directory)).toEqual([expect.stringMatching(/\.capture\.json$/)]));
+        const [name] = await readdir(directory);
+        const capture = await readEvidence(join(directory, name)) as Capture;
+        const records = capture.lifecycle!.administrative;
+        const requests = records.filter(event => event.kind === "request");
+        const receipts = records.filter(event => event.kind === "receipt");
+        expect(requests.map(event => event.adminOperationId)).toEqual(receipts.map(event => event.adminOperationId));
+        expect(requests).toHaveLength(control.writes.length);
+        expect(records.filter(event => event.kind === "inspection")).toHaveLength(control.reads.length);
+        expect(receipts[0]).toMatchObject({ result: { outcome: scenario === "insert" ? "inserted"
+          : scenario.startsWith("receipt-") ? "uncertain" : "matched_without_modification" } });
+        if (scenario === "idempotent") {
+          expect(requests.map(request => request.phase)).toEqual(["shell", "release"]);
+          expect(records).toContainEqual(expect.objectContaining({ kind: "ownership-result", phase: "acquire", idempotent: true }));
+        }
+        if (scenario.includes("uncertain") || scenario === "acquire-lost-receipt") {
+          expect(receipts).toContainEqual(expect.objectContaining({ receipt: "exception", result: { outcome: "uncertain" } }));
+        }
+        if (scenario === "release-no-match") {
+          expect(receipts.at(-1)?.result.outcome).toBe("rejected");
+          expect(records.at(-1)).toMatchObject({ kind: "ownership-result", phase: "release", status: "released" });
+        }
+        if (scenario === "receipt-absent") expect(receipts[0].receipt).toBe("absent");
+        if (scenario === "lost") expect(records).toContainEqual(expect.objectContaining({ kind: "inspection", stage: "assert", guard: "other" }));
+        expect(JSON.stringify(capture)).not.toContain(expected.token);
+        expect(capture.events).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+        vi.unstubAllEnvs();
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("revokes late handler and Graph observations before the outer attempt seals", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "sin-rda-async-"));
+    const hotelId = "hotel-a";
+    const conversationId = "conv-async";
+    const messageId = `guest:${"b".repeat(64)}`;
+    const env = {
+      SIN_RDA_CAPTURE: "1", SIN_RDA_TURN_LIFECYCLE: "1", SIN_RDA_DIRECTORY: directory,
+      SIN_RDA_HOTEL_ID: hotelId, SIN_RDA_CONVERSATION_ID: conversationId,
+      LAB_CREATE_LATERAL_ENABLED: "1", LAB_CREATE_LATERAL_HOTEL_ID: hotelId,
+      LAB_CREATE_LATERAL_CONVERSATION_ID: conversationId, LAB_CREATE_LATERAL_MESSAGE_ID: messageId,
+    };
+    for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+    const msg = {
+      hotelId, conversationId, messageId, sourceMsgId: messageId, channel: "web",
+      sourceProvider: "web", direction: "in", role: "user", timestamp: new Date().toISOString(),
+      content: "Consulta de prueba", sender: "guest",
+    } as const;
+
+    try {
+      const outer = startGuestTurnLifecycle(hotelId, conversationId, messageId)!;
+      await withGuestTurnLifecycle(outer, async () => {
+        expect(claimGuestTurnLifecycle({ ...msg, hotelId: "different-hotel" })).toBeUndefined();
+        expect(claimGuestTurnLifecycle(msg)).toBe(outer);
+        expect(claimGuestTurnLifecycle(msg)).toBeUndefined();
+        const handlerGate = Promise.withResolvers<void>();
+        const graphGate = Promise.withResolvers<void>();
+        let lateHandler!: Promise<unknown>;
+        await withoutTurnObservation(() => withTurnObservation(outer, async () => {
+          await upsertConvState(hotelId, conversationId, { desiredAction: "create" });
+          lateHandler = handlerGate.promise.then(() => upsertConvState(hotelId, conversationId, { activeFlow: "reservation" }));
+          const graph = observeGraphInvocation(() => graphGate.promise.then(() =>
+            upsertConvState(hotelId, conversationId, { desiredAction: "modify" })));
+          graph.close?.();
+          graphGate.resolve();
+          await graph.result;
+        }));
+        handlerGate.resolve();
+        await lateHandler;
+        await withoutTurnObservation(() => ensureConversationStateShell(hotelId, conversationId));
+        expect(await readdir(directory)).toEqual([]);
+        return "ok";
+      }, () => "executed");
+      await vi.waitFor(async () => expect(await readdir(directory)).toEqual([expect.stringMatching(/\.capture\.json$/)]));
+      const [name] = await readdir(directory);
+      const capture = await readEvidence(join(directory, name)) as Capture;
+      expect(capture.events.map(event => event.event)).toEqual(["state-request", "state-result"]);
+      expect(capture.lifecycle?.administrative.map(event => event.kind)).toEqual(["handler-enter", "handler-exit"]);
+      expect(astra.updateOne).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(directory, { recursive: true, force: true, maxRetries: 5 });
+    }
   });
 
   it("creates unpredictable unique tokens without logging or automatic expiry metadata", async () => {

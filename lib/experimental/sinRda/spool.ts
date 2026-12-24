@@ -52,7 +52,7 @@ export async function publishEvidence(directory: string, name: string, body: unk
 
 export async function pruneEvidence(directory: string) {
   const names = (await readdir(directory)).filter(name =>
-    /^[a-f0-9]{64}\.(capture|report|input|original)\.json$/.test(name) ||
+    /^[a-f0-9]{64}(?:\.[a-f0-9-]{36})?\.(capture|report|input|original)\.json$/.test(name) ||
     /^\.sin-rda-[a-f0-9-]{36}\.tmp$/.test(name));
   let captures = 0;
   for (const name of names) {
@@ -78,7 +78,7 @@ export function storeCapture(directory: string, capture: Capture) {
       const guard = await open(guardPath, "wx", 0o600);
       try {
         if (await pruneEvidence(destination) < maxCaptures) {
-          await publishEvidence(destination, `${capture.key}.capture.json`, capture);
+          await publishEvidence(destination, `${capture.key}${capture.lifecycle ? `.${capture.lifecycle.attemptRef}` : ""}.capture.json`, capture);
         }
       } finally {
         await guard.close();

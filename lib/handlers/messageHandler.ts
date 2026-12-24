@@ -81,7 +81,7 @@ import type { Interpretation, SlotMap } from "@/types/audit";
 import { extractSlotsFromText, extractGuests, isSafeGuestName, isMetalinguisticHolderCandidate, extractDateRangeFromText, localizeRoomType, pickNearbyPromptKey, looksNearbyPoints, wantsNearbyImages, looksLikeName, normalizeNameCase, maxGuestsFor, ddmmyyyyToISO, chronoExtractDateRange, buildReservationMissingQuestion, formatGuestCountLabel } from "@/lib/agents/helpers";
 import { debugLog, sanitizeForLogging } from "@/lib/utils/debugLog";
 import {
-  observeGraphInvocation, startObservation, withoutTurnObservation, withTurnObservation, type TurnObservation,
+  claimGuestTurnLifecycle, observeGraphInvocation, startObservation, withoutTurnObservation, withTurnObservation, type TurnObservation,
 } from "@/lib/experimental/sinRda/capture";
 import type { RichPayload } from "@/types/richPayload";
 import { retrievalBased } from "@/lib/agents/retrieval_based";
@@ -15703,6 +15703,7 @@ async function handleIncomingMessageWithPlanner(
   const ORCH_ENABLED = process.env.USE_ORCHESTRATOR_AGENT === '1' || process.env.USE_ORCHESTRATOR_AGENT === 'true';
   const lockId = msg.conversationId || `${msg.hotelId}-${msg.channel}-${(msg.sender || msg.guestId || "guest")}`;
   // Aseguramos orden serial por conversación
+  const outerObserver = options?.preLLMInput || comparison ? undefined : claimGuestTurnLifecycle(msg);
   const handleQueued = async () => {
     let observer: TurnObservation | undefined;
     // Flag runtime: si USE_PRE_POS_PIPELINE=1 activamos preLLM+posLLM (a menos que onlyBodyLLM lo fuerce)
@@ -15725,8 +15726,18 @@ async function handleIncomingMessageWithPlanner(
     const observe = options?.preLLMInput ? undefined : (history: MessageDoc[] | null, state: unknown) => {
       const selected = !comparison && !GRAPH_ENABLED && process.env.LAB_CREATE_LATERAL_ENABLED === "1" &&
         isSelectedCreateLateralTurn(msg, msg.conversationId);
-      observer = startObservation(msg, history, createDraftRevision.startedAt, () => labC05State(state),
-        selected ? () => state : undefined);
+      if (outerObserver) {
+        observer = outerObserver;
+        try {
+          observer.completeInput(msg, history, createDraftRevision.startedAt, () => labC05State(state),
+            selected ? () => state : undefined);
+        } catch {
+          observer.markPartial();
+        }
+      } else {
+        observer = startObservation(msg, history, createDraftRevision.startedAt, () => labC05State(state),
+          selected ? () => state : undefined);
+      }
     };
     if (skipPrePos) {
       if (process.env.DEBUG_ROUTING === "1") {
@@ -16154,5 +16165,11 @@ async function handleIncomingMessageWithPlanner(
       }
     }
   };
-  return withoutTurnObservation(() => runQueued(lockId, handleQueued));
+  return withoutTurnObservation(() => runQueued(lockId, outerObserver ? async () => {
+    try {
+      return await handleQueued();
+    } finally {
+      outerObserver.closeHandler();
+    }
+  } : handleQueued));
 }

@@ -72,6 +72,11 @@ export async function POST(req: Request) {
     textLength: content.length,
   });
 
+  const sourceIdentity = (hotelId: string, conversationId: string) => `guest:${crypto
+    .createHash("sha256")
+    .update(`${hotelId}\0${conversationId}\0${clientMessageId}`, "utf8")
+    .digest("hex")}`;
+
   try {
     const execution = await runAuthorizedGuestConversationTurn(
       req,
@@ -113,10 +118,7 @@ export async function POST(req: Request) {
           };
         }
 
-        const sourceMessageId = `guest:${crypto
-          .createHash("sha256")
-          .update(`${hotelId}\0${conversationId}\0${clientMessageId}`, "utf8")
-          .digest("hex")}`;
+        const sourceMessageId = sourceIdentity(hotelId, conversationId);
         const existing = await getMessageBySourceId(hotelId, conversationId, sourceMessageId);
         if (existing) {
           return {
@@ -174,6 +176,11 @@ export async function POST(req: Request) {
           },
         };
       },
+      channel === "web" && validClientMessageId ? {
+        sourceIdentity,
+        classify: result => result.kind === "terminal" ? "rejected"
+          : result.kind === "already_recorded" || result.result.deduped ? "deduplicated" : "executed",
+      } : undefined,
     );
 
     const operation = execution.result;

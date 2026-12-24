@@ -1,11 +1,11 @@
 // Path: scripts/semantic-normalization-spike/sin-rda/process.test.ts
-import { mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-  captureVersion, hash, instrument, lateralVersion, projectLateralDocument, sinInstrumentSha256, writePoint,
+  captureVersion, hash, instrument, lateralVersion, lifecycleVersion, projectLateralDocument, sinInstrumentSha256, writePoint,
 } from "../../../lib/experimental/sinRda/capture";
 import { decideCreateLateral } from "../../../lib/handlers/pipeline/createLateralDecision";
 import { publishEvidence, readEvidence } from "../../../lib/experimental/sinRda/spool";
@@ -266,5 +266,303 @@ describe("admisión offline del lateral", () => {
     assert.equal(Object.hasOwn(report, "lateral"), false);
     assert.equal(report.originalStatus, "unavailable");
     assert.equal(report.operationalAuthorization, false);
+  });
+});
+
+const lifecycleAttempt = "77000000-0000-4000-8000-000000000001";
+const revision = "a".repeat(40);
+
+function lifecycleFixture() {
+  const base = fixture();
+  const { capture, pair } = base;
+  const shellState = structuredClone(pair.before.state);
+  const anchor = { ...structuredClone(shellState), updatedAt: at(4) };
+  const final = { ...structuredClone(pair.after.state), updatedAt: at(8) };
+  capture.lateral.anchor = anchor;
+  capture.lateral.finishedAt = at(7);
+  capture.events[1].fields.updatedAt = at(6);
+  const administrative: Array<Record<string, any>> = [];
+  const add = (seconds: number, item: Record<string, any>) => {
+    administrative.push({ id: `${lifecycleAttempt}.admin.${administrative.length + 1}`, at: at(seconds), ...item });
+  };
+  const write = (
+    seconds: number, phase: "shell" | "acquire" | "release", state: typeof anchor,
+  ) => {
+    const adminOperationId = `${lifecycleAttempt}.write.${administrative.length + 1}`;
+    const shell = phase === "shell";
+    const acquire = phase === "acquire";
+    add(seconds, { kind: "request", phase, adminOperationId, requestedUpdatedAt: at(seconds),
+      condition: shell ? "shell-upsert" : acquire ? "guard-absent" : "guard-matches",
+      set: shell ? [] : acquire ? ["conversationWriterGuard", "updatedAt", "updatedBy"] : ["updatedAt", "updatedBy"],
+      unset: phase === "release" ? ["conversationWriterGuard"] : [],
+      setOnInsert: shell ? ["_id", "conversationId", "hotelId", "updatedAt", "updatedBy"] : [],
+      pathsComplete: true });
+    add(seconds, { kind: "receipt", receipt: "present", adminOperationId,
+      result: { outcome: shell ? "matched_without_modification" : "modified",
+        matchedCount: 1, modifiedCount: shell ? 0 : 1, upsertedCount: 0 } });
+    add(seconds, { kind: "inspection", stage: shell ? "shell" : acquire ? "after-acquire" : "after-release",
+      adminOperationId, status: acquire ? "owned" : "unowned", guard: acquire ? "expected" : "absent", document: state });
+    add(seconds, { kind: "ownership-result", phase, adminOperationId,
+      status: shell ? "ready" : acquire ? "acquired" : "released", ...(acquire ? { idempotent: false } : {}) });
+  };
+  write(3, "shell", shellState);
+  add(3, { kind: "inspection", stage: "before-acquire", status: "unowned", guard: "absent", document: shellState });
+  write(4, "acquire", anchor);
+  add(5, { kind: "inspection", stage: "assert", status: "owned", guard: "expected", document: anchor });
+  add(5, { kind: "ownership-result", phase: "assert", status: "owned" });
+  add(5, { kind: "handler-enter" });
+  add(7, { kind: "handler-exit" });
+  write(8, "release", final);
+  const writer = { instanceRef: hash("instance"), buildRef: hash(revision) };
+  const lifecycle = { version: lifecycleVersion, attemptRef: lifecycleAttempt, operationalAuthorization: false,
+    outcome: "executed", finishedAt: at(9), writer, administrative };
+  const captured = { ...capture, lifecycle };
+  const observations = {
+    ...pair, version: lifecycleVersion, attemptRef: lifecycleAttempt, executableRevision: revision,
+    window: { ...pair.window, finishedAt: at(11), isolation: "exclusive" },
+    before: { ...pair.before, attemptRef: lifecycleAttempt },
+    after: { ...pair.after, attemptRef: lifecycleAttempt, at: at(10), state: structuredClone(final) },
+    accreditation: { authority: "repo_guardian", reviewRef: pair.window.provenanceRef, ...writer,
+      captureSha256: hash(JSON.stringify(parseCapture(captured))), beforeArtifactSha256: pair.before.artifactSha256,
+      afterArtifactSha256: pair.after.artifactSha256, writersEvidenceRef: "writers-check", endpointsEvidenceRef: "endpoint-check",
+      coverage: "all_writers_and_endpoints" },
+  };
+  return { capture: captured, observations, administrative };
+}
+
+function accreditedOriginal(capture: ReturnType<typeof parseCapture>) {
+  const input = capture.input!;
+  const original = {
+    format: "sin-interactive-generation-result-v1", status: "valid", caseId: capture.key,
+    inputSha256: hash(JSON.stringify([input.message, input.allowedContext])), instrumentSha256: sinInstrumentSha256,
+    output: makeSin(input.message, [makeUnit("u1", "ask", "Hay wifi", "neutral", null, "absent")]),
+    attemptRef: capture.lifecycle!.attemptRef,
+  };
+  const evidence = {
+    version: "sin-rda-original-provenance-v1", authority: "repo_guardian",
+    captureKey: capture.key, attemptRef: original.attemptRef, captureSha256: hash(JSON.stringify(capture)),
+    exportedInputSha256: hash(JSON.stringify(input)), inputSha256: original.inputSha256,
+    instrumentSha256: sinInstrumentSha256, originalSha256: hash(JSON.stringify(original)),
+    execution: { authorizationRef: "fixture-authorization", recordRef: "fixture-count-gen", recordSha256: hash("fixture-run") },
+  };
+  return { original, accreditation: { evidence, guardianSha256: hash(JSON.stringify(evidence)), exportedInput: input } };
+}
+
+describe("admisión por intento Web", () => {
+  it("reconcilia cuatro timestamps y distingue el estado derivado de las lecturas", () => {
+    const { capture, observations } = lifecycleFixture();
+    const parsed = parseCapture(capture);
+    const result = evaluateCapture(parsed, undefined, observations, hash(JSON.stringify(observations)));
+    assert.partialDeepStrictEqual(result.lifecycle, {
+      guardContinuity: "verified", continuity: "verified", effect: true, isolation: "exclusive",
+      intermediate: { status: "derived", state: { updatedAt: at(6) } },
+      fields: { reservationSlots: "conserved", createDraftRevision: "absent", lastCategory: "changed" },
+    });
+    assert.equal(result.evaluations.length, 1);
+    assert.equal(result.evaluations[0].candidate.application, "applied");
+    assert.equal(result.evaluations[0].candidate.conserved.length, 1);
+    assert.ok(result.evaluations[0].evidence.some(event => event.kind === "transition" && event.stage === "after"));
+    assert.ok(result.evaluations[0].evidence.filter(event => event.kind === "transition" && event.stage === "after")
+      .every(event => event.source.kind === "record" && event.source.ref.includes(`${lifecycleAttempt}.admin.`)));
+    assert.equal(result.originalStatus, "unavailable");
+    assert.equal(result.operationalAuthorization, false);
+  });
+
+  for (const isolation of ["exclusive", "unverified", "competing_writer"]) {
+    it(`conserva sólo continuidad ante ventana ${isolation} sin acreditación confiable`, () => {
+      const { capture, observations } = lifecycleFixture();
+      observations.window.isolation = isolation;
+      const result = evaluateCapture(parseCapture(capture), undefined, observations);
+      assert.partialDeepStrictEqual(result.lifecycle, { continuity: "verified", effect: false,
+        isolation: isolation === "competing_writer" ? isolation : "unverified" });
+      assert.equal(result.evaluations[0].candidate.application, "unknown");
+      assert.equal(result.evaluations[0].candidate.after.activeFlow.status, "unknown");
+    });
+  }
+
+  it("degrada la atribución si cambia el paquete después de acreditar su huella", () => {
+    const { capture, observations } = lifecycleFixture();
+    const guardianSha256 = hash(JSON.stringify(observations));
+    observations.accreditation.writersEvidenceRef = "other-writers-check";
+    const report = evaluateCapture(parseCapture(capture), undefined, observations, guardianSha256);
+    assert.partialDeepStrictEqual(report.lifecycle, { continuity: "verified", isolation: "unverified", effect: false });
+  });
+
+  for (const scenario of ["missing receipt", "duplicate receipt", "contradictory counts", "exception confirmed",
+    "release miss", "wrong order", "protected path", "unknown path", "extra timestamp", "truncated", "idempotent", "missing ownership result"]) {
+    it(`no atribuye escrituras con evidencia ${scenario}`, () => {
+      const { capture, observations, administrative } = lifecycleFixture();
+      const releaseReceipt = administrative[14];
+      switch (scenario) {
+        case "missing receipt": administrative.splice(14, 1); break;
+        case "duplicate receipt": administrative.splice(15, 0, structuredClone(releaseReceipt)); break;
+        case "contradictory counts": releaseReceipt.result.modifiedCount = 0; break;
+        case "exception confirmed": Object.assign(releaseReceipt, { receipt: "exception", result: { outcome: "uncertain" } }); break;
+        case "release miss": releaseReceipt.result = { outcome: "rejected", matchedCount: 0, modifiedCount: 0, upsertedCount: 0 }; break;
+        case "wrong order": [administrative[14], administrative[15]] = [administrative[15], administrative[14]]; break;
+        case "protected path": administrative[13].set.push("reservationSlots"); break;
+        case "unknown path": administrative[13].pathsComplete = false; break;
+        case "extra timestamp": observations.after.state.updatedAt = at(9); break;
+        case "truncated": capture.truncated = true; break;
+        case "idempotent": administrative[8].idempotent = true; break;
+        case "missing ownership result": {
+          const { id, at } = administrative[3];
+          administrative[3] = { id, at, kind: "inspection", stage: "before-acquire",
+            status: "unowned", guard: "absent", document: administrative[2].document };
+          break;
+        }
+      }
+      administrative.forEach((event, index) => { event.id = `${lifecycleAttempt}.admin.${index + 1}`; });
+      const parsed = parseCapture(capture);
+      observations.accreditation.captureSha256 = hash(JSON.stringify(parsed));
+      const report = evaluateCapture(parsed, undefined, observations, hash(JSON.stringify(observations)));
+      assert.partialDeepStrictEqual(report.lifecycle, { continuity: "unestablished", effect: false });
+      assert.ok(report.evaluations.every(entry => entry.candidate.application === "unknown"));
+    });
+  }
+
+  it("reconcilia la inserción del shell sin atribuir conservación al documento ausente", () => {
+    const { capture, observations, administrative } = lifecycleFixture();
+    const empty = projectLateralDocument({ updatedAt: at(3) });
+    observations.before.state = projectLateralDocument(null);
+    administrative[1].result = { outcome: "inserted", matchedCount: 0, modifiedCount: 0, upsertedCount: 1 };
+    administrative[2].document = empty;
+    administrative[4].document = empty;
+    const anchor = { ...structuredClone(empty), updatedAt: at(4) };
+    administrative[7].document = anchor;
+    administrative[9].document = anchor;
+    capture.lateral.anchor = anchor;
+    const final = projectLateralDocument({ updatedAt: at(8), lastCategory: "amenities_info" });
+    administrative[15].document = final;
+    observations.after.state = final;
+    const parsed = parseCapture(capture);
+    observations.accreditation.captureSha256 = hash(JSON.stringify(parsed));
+    const report = evaluateCapture(parsed, undefined, observations, hash(JSON.stringify(observations)));
+    assert.partialDeepStrictEqual(report.lifecycle, { continuity: "verified", effect: true,
+      fields: { reservationSlots: "unknown", createDraftRevision: "unknown" } });
+    assert.deepEqual(report.evaluations[0].candidate.conserved, []);
+  });
+
+  it("impide reutilizar y reetiquetar un original acreditado de otro intento con entrada idéntica", () => {
+    const { capture, observations } = lifecycleFixture();
+    const parsed = parseCapture(capture);
+    const otherAttempt = "77000000-0000-4000-8000-000000000002";
+    const other = structuredClone(capture);
+    other.lifecycle.attemptRef = otherAttempt;
+    for (const event of other.lifecycle.administrative) {
+      event.id = event.id.replace(lifecycleAttempt, otherAttempt);
+      if (event.adminOperationId) event.adminOperationId = event.adminOperationId.replace(lifecycleAttempt, otherAttempt);
+    }
+    const { original, accreditation } = accreditedOriginal(parseCapture(other));
+    const relabeled = { ...original, attemptRef: lifecycleAttempt };
+    assert.equal(evaluateCapture(parsed, original, observations, undefined, accreditation).originalStatus, "unavailable");
+    assert.equal(evaluateCapture(parsed, relabeled, observations, undefined, accreditation).originalStatus, "unavailable");
+    assert.equal(evaluateCapture(parsed, relabeled, observations).originalStatus, "unavailable");
+  });
+
+  it("exige acreditación independiente y rechaza cambios posteriores o evidencia contradictoria", () => {
+    const { capture, observations } = lifecycleFixture();
+    const parsed = parseCapture(capture);
+    const { original, accreditation } = accreditedOriginal(parsed);
+    const run = (record: unknown, proof?: typeof accreditation) =>
+      evaluateCapture(parsed, record, observations, hash(JSON.stringify(observations)), proof);
+    const nominal = run(original, accreditation);
+    assert.equal(nominal.originalStatus, "available");
+    assert.equal(nominal.operationalAuthorization, false);
+    assert.equal(run(original).originalStatus, "unavailable");
+    assert.equal(run(undefined, accreditation).originalStatus, "unavailable");
+    assert.equal(run(original).lifecycle?.effect, true);
+    assert.equal(run({ ...original, output: makeSin(original.output.message,
+      [makeUnit("u2", "ask", "wifi", "neutral", null, "absent")]) }, accreditation).originalStatus, "unavailable");
+    assert.equal(run(original, { ...accreditation, exportedInput: { ...capture.input, allowedContext: "different" } })
+      .originalStatus, "unavailable");
+    const changed = { ...accreditation.evidence, attemptRef: "77000000-0000-4000-8000-000000000002" };
+    assert.equal(run(original, { ...accreditation, evidence: changed }).originalStatus, "unavailable");
+    assert.equal(run(original, { ...accreditation, evidence: changed, guardianSha256: hash(JSON.stringify(changed)) })
+      .originalStatus, "unavailable");
+    const { execution: _missing, ...incomplete } = accreditation.evidence;
+    assert.equal(evaluateCapture(parsed, original, observations, undefined, { ...accreditation,
+      evidence: incomplete, guardianSha256: hash(JSON.stringify(incomplete)) }).originalStatus, "unavailable");
+  });
+
+  it("lee acreditación propia por CLI separada de la ventana y permite evaluación preliminar", async () => {
+    const { capture } = lifecycleFixture();
+    const { original, accreditation } = accreditedOriginal(parseCapture(capture));
+    const directory = await mkdtemp(join(tmpdir(), "sin-rda-original-provenance-"));
+    const stem = `${capture.key}.${lifecycleAttempt}`;
+    const args = [directory, capture.key, "--attempt", lifecycleAttempt];
+    try {
+      await publishEvidence(directory, `${stem}.capture.json`, capture);
+      await publishEvidence(directory, `${stem}.original.json`, original);
+      await publishEvidence(directory, `${stem}.original-accreditation.json`, accreditation.evidence);
+      const report = join(directory, `${stem}.report.json`);
+      await runPilotCommand(["evaluate", ...args, "--original-guardian-sha256", accreditation.guardianSha256]);
+      assert.partialDeepStrictEqual(await readEvidence(report), { originalStatus: "unavailable", operationalAuthorization: false });
+      await rm(report);
+      await runPilotCommand(["export-input", ...args]);
+      await runPilotCommand(["evaluate", ...args, "--original-guardian-sha256", accreditation.guardianSha256]);
+      assert.partialDeepStrictEqual(await readEvidence(report), {
+        originalStatus: "available", operationalAuthorization: false, lifecycle: { isolation: "unverified" },
+      });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("rechaza una proyección exterior estructurada contradictoria con la huella conservada", () => {
+    const { capture, observations } = lifecycleFixture();
+    observations.after.state.rda.focus = { domain: "reservation", action: "modify", reservationRef: undefined };
+    const result = evaluateCapture(parseCapture(capture), undefined, observations, hash(JSON.stringify(observations)));
+    assert.equal(result.lifecycle?.observations, "rejected");
+    assert.equal(result.evaluations[0].candidate.application, "unknown");
+  });
+
+  it("rechaza el par de otro intento y conserva el rechazo legacy equivalente a LAB-05", () => {
+    const { capture, observations } = lifecycleFixture();
+    const parsed = parseCapture(capture);
+    observations.after.attemptRef = "77000000-0000-4000-8000-000000000002";
+    assert.equal(evaluateCapture(parsed, undefined, observations).lifecycle?.observations, "rejected");
+    const legacy = fixture();
+    legacy.capture.lateral.anchor.updatedAt = at(1);
+    assert.equal(evaluateCapture(parseCapture(legacy.capture), undefined, legacy.pair).lateral?.snapshots?.status, "rejected");
+  });
+
+  for (const outcome of ["rejected", "deduplicated"]) {
+    it(`mantiene el intento ${outcome} sin entrada o candidatos`, () => {
+      const { capture } = lifecycleFixture();
+      capture.events = [];
+      capture.lifecycle.outcome = outcome;
+      capture.lifecycle.administrative = capture.lifecycle.administrative.slice(0, 9);
+      const parsed = parseCapture({ ...capture, input: null, lateral: undefined, historyStatus: "unavailable", coverage: "partial" });
+      const result = evaluateCapture(parsed);
+      assert.equal(result.lifecycle?.outcome, outcome);
+      assert.deepEqual(result.evaluations, []);
+    });
+  }
+
+  it("separa nombres e identidad del intento en la CLI y protege la publicación", async () => {
+    const { capture, observations } = lifecycleFixture();
+    const directory = await mkdtemp(join(tmpdir(), "sin-rda-attempt-"));
+    const stem = `${capture.key}.${lifecycleAttempt}`;
+    const options = [directory, capture.key, "--attempt", lifecycleAttempt];
+    try {
+      await publishEvidence(directory, `${stem}.capture.json`, capture);
+      await publishEvidence(directory, `${stem}.observations.json`, observations);
+      await assert.rejects(runPilotCommand(["evaluate", directory, capture.key]));
+      await assert.rejects(runPilotCommand(["evaluate", ...options, "other.observations.json"]));
+      await chmod(join(directory, `${stem}.capture.json`), 0o644);
+      await assert.rejects(runPilotCommand(["export-input", ...options]), /Evidence unavailable/);
+      await chmod(join(directory, `${stem}.capture.json`), 0o600);
+      await runPilotCommand(["export-input", ...options]);
+      await assert.rejects(runPilotCommand(["export-input", ...options]));
+      assert.deepEqual(await readEvidence(join(directory, `${stem}.input.json`)), capture.input);
+      await runPilotCommand(["evaluate", ...options, `${stem}.observations.json`, "--guardian-sha256", hash(JSON.stringify(observations))]);
+      assert.partialDeepStrictEqual(await readEvidence(join(directory, `${stem}.report.json`)), {
+        originalStatus: "unavailable", operationalAuthorization: false, lifecycle: { attemptRef: lifecycleAttempt, effect: true },
+      });
+      await assert.rejects(runPilotCommand(["evaluate", ...options]));
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 });

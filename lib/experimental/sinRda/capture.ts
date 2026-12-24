@@ -1,6 +1,6 @@
 // Path: lib/experimental/sinRda/capture.ts
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { CreateLateralDecision } from "@/lib/handlers/pipeline/createLateralDecision";
 import type { MessageDoc } from "@/lib/db/messages";
 import type { ChannelMessage } from "@/types/channel";
@@ -192,6 +192,30 @@ type DecisionFields = { author: "mhFlowGraph.plan"; rule: string; version: numbe
 type LateralOutcomeFields = { decisionId: string; outcome: string; kb: string; category?: string; categoryRequested: boolean; patchResult: string };
 type Fields = DecisionFields | LateralOutcomeFields | NonNullable<ReturnType<typeof projectEvent>> | WriteRequest | WriteResult;
 export type CaptureEvent = { id: string; event: string; point: string; operationId?: string; fields: Fields };
+export const lifecycleVersion = "sin-rda-guest-turn-lifecycle-v1";
+export type AdministrativePhase = "shell" | "acquire" | "assert" | "release";
+type ReadStage = "shell" | "before-acquire" | "after-acquire" | "assert" | "after-release";
+type AttemptOutcome = "rejected" | "deduplicated" | "executed" | "failed";
+type AdministrativeEvent = { id: string; at: string } & (
+  | { kind: "request"; phase: Exclude<AdministrativePhase, "assert">; adminOperationId: string;
+      condition: "shell-upsert" | "guard-absent" | "guard-matches"; requestedUpdatedAt: string;
+      set?: string[]; unset?: string[]; setOnInsert?: string[]; pathsComplete: boolean }
+  | { kind: "receipt"; adminOperationId: string; receipt: "present" | "absent" | "exception"; acknowledged?: boolean; result: WriteResult }
+  | { kind: "inspection"; stage: ReadStage; adminOperationId?: string; status: string;
+      guard: "expected" | "present" | "other" | "absent" | "malformed" | "unknown"; document?: DocumentProjection }
+  | { kind: "ownership-result"; phase: AdministrativePhase; adminOperationId?: string; status: string; idempotent?: boolean }
+  | { kind: "handler-enter" | "handler-exit" }
+);
+type EventPayload<T> = T extends { id: string; at: string } ? Omit<T, "id" | "at"> : never;
+type Lifecycle = {
+  version: typeof lifecycleVersion;
+  attemptRef: string;
+  operationalAuthorization: false;
+  writer?: { instanceRef: string; buildRef: string };
+  outcome: AttemptOutcome;
+  finishedAt: string;
+  administrative: AdministrativeEvent[];
+};
 export type Capture = {
   version: typeof captureVersion;
   instrument: typeof instrument;
@@ -206,6 +230,7 @@ export type Capture = {
   events: CaptureEvent[];
   coverage: "focal_decision_observed" | "partial";
   truncated: boolean;
+  lifecycle?: Lifecycle;
   lateral?: {
     version: typeof lateralVersion;
     anchor: DocumentProjection;
@@ -244,10 +269,72 @@ export class TurnObservation {
   private closed = false;
   private decisionId?: string;
   private priorUnprojectedWrite = false;
+  private readonly administrative: AdministrativeEvent[] = [];
+  private handlerClaimed = false;
+  private handlerFinishedAt?: string;
+  private attemptOutcome: AttemptOutcome = "rejected";
 
   constructor(private readonly directory: string, private readonly capture: Omit<Capture, "events" | "coverage" | "truncated">,
     private readonly identity: { hotelId: string; conversationId: string; messageId: string },
-    private readonly anchor?: DocumentProjection) {}
+    private anchor?: DocumentProjection,
+    readonly attemptRef?: string,
+    private readonly writer?: Lifecycle["writer"]) {}
+
+  claimHandler(msg: ChannelMessage) {
+    if (!this.attemptRef || this.handlerClaimed || !this.matches(msg, msg.conversationId ?? "") ||
+        msg.sourceProvider !== "web" || msg.direction !== "in" || msg.role !== "user" ||
+        msg.sourceMsgId !== this.identity.messageId) return false;
+    this.handlerClaimed = true;
+    this.recordAdministrative({ kind: "handler-enter" });
+    return true;
+  }
+
+  completeInput(msg: ChannelMessage, history: readonly MessageDoc[] | null, startedAt: string,
+    readState: () => unknown, readLateralState?: () => unknown) {
+    const message = text(msg.content);
+    Object.assign(this.capture, {
+      historyStatus: history === null ? "unavailable" : "available",
+      input: history === null ? null : {
+        caseId: this.capture.key, message, allowedContext: priorDialogue(msg, history, startedAt),
+      },
+      inputTruncated: msg.content.length > maxText,
+      before: projectState(readState()),
+    });
+    this.anchor = readLateralState ? projectLateralDocument(readLateralState()) : undefined;
+  }
+
+  closeHandler() {
+    if (this.handlerFinishedAt || this.closed) return;
+    try {
+      this.handlerFinishedAt = new Date().toISOString();
+      this.recordAdministrative({ kind: "handler-exit" });
+    } catch {
+      this.markPartial();
+    }
+  }
+
+  recordAdministrative(event: EventPayload<AdministrativeEvent>) {
+    if (this.closed || !this.attemptRef) return;
+    if (this.administrative.length >= maxEvents) {
+      this.markPartial();
+      return;
+    }
+    const id = `${this.attemptRef}.admin.${this.administrative.length + 1}`;
+    this.administrative.push({ id, at: new Date().toISOString(), ...event });
+    return id;
+  }
+
+  nextAdministrativeOperation() {
+    return `${this.attemptRef}.write.${this.administrative.length + 1}`;
+  }
+
+  setAttemptOutcome(outcome: AttemptOutcome) {
+    this.attemptOutcome = outcome;
+  }
+
+  noteAttemptFailure() {
+    if (this.handlerClaimed) this.attemptOutcome = "failed";
+  }
 
   isOpen() {
     return !this.closed;
@@ -356,13 +443,17 @@ export class TurnObservation {
   finish() {
     if (this.closed) return;
     this.closed = true;
-    if (!this.publishable) return;
+    if (!this.publishable && !this.attemptRef) return;
     const truncated = this.truncated || this.capture.inputTruncated || this.pending.size > 0 || this.openWrites > 0;
     try {
       storeCapture(this.directory, {
         ...this.capture, events: this.events, truncated,
+        ...(this.attemptRef ? { lifecycle: {
+          version: lifecycleVersion, attemptRef: this.attemptRef, operationalAuthorization: false,
+          writer: this.writer, outcome: this.attemptOutcome, finishedAt: new Date().toISOString(), administrative: this.administrative,
+        } } : {}),
         ...(this.decisionId && this.anchor ? { lateral: { version: lateralVersion, anchor: this.anchor,
-          finishedAt: new Date().toISOString(), priorUnprojectedWrite: this.priorUnprojectedWrite } } : {}),
+          finishedAt: this.handlerFinishedAt ?? new Date().toISOString(), priorUnprojectedWrite: this.priorUnprojectedWrite } } : {}),
         coverage: this.capture.historyStatus === "available" && !truncated &&
           this.events.some(({ event }) => event === "decision") ? "focal_decision_observed" : "partial",
       });
@@ -401,7 +492,7 @@ export function startObservation(msg: ChannelMessage, history: readonly MessageD
   }
 }
 
-type ObservationScope = { observer: TurnObservation; active: boolean };
+type ObservationScope = { observer: TurnObservation; active: boolean; outer?: boolean };
 const observationScope = new AsyncLocalStorage<ObservationScope | undefined>();
 
 function runIsolated<T>(scope: ObservationScope | undefined, run: () => T): T {
@@ -434,11 +525,14 @@ export function withTurnObservation<T>(
   observer: TurnObservation | undefined, run: () => Promise<T>,
 ): Promise<T> {
   if (!observer) return run();
-  return runIsolated({ observer, active: true }, async () => {
+  const scope = { observer, active: true };
+  return runIsolated(scope, async () => {
     try {
       return await run();
     } finally {
-      observer.finish();
+      scope.active = false;
+      if (observer.attemptRef) observer.closeHandler();
+      else observer.finish();
     }
   });
 }
@@ -464,7 +558,7 @@ export function observeWriteRequest(
   updatedAt: string, observation?: WriteObservation,
 ) {
   const scope = observationScope.getStore();
-  if (!activeScope(scope) || !scope.observer.matchesObject(hotelId, conversationId)) return;
+  if (!activeScope(scope) || scope.outer || !scope.observer.matchesObject(hotelId, conversationId)) return;
   try {
     const facets = projectWrite(set, unset);
     const label = typeof observation === "string" ? observation : undefined;
@@ -507,4 +601,144 @@ export function observeWriteResult(
   } catch {
     operation.scope.observer.markPartial();
   }
+}
+
+export function startGuestTurnLifecycle(
+  hotelId: string, conversationId: string, sourceMessageId: string,
+  writer?: { instanceId: string; buildId: string },
+) {
+  try {
+    const env = process.env;
+    if (env.SIN_RDA_CAPTURE !== "1" || env.SIN_RDA_TURN_LIFECYCLE !== "1" || !env.SIN_RDA_DIRECTORY ||
+        env.SIN_RDA_HOTEL_ID !== hotelId || env.SIN_RDA_CONVERSATION_ID !== conversationId ||
+        env.LAB_CREATE_LATERAL_ENABLED !== "1" || env.LAB_CREATE_LATERAL_HOTEL_ID !== hotelId ||
+        env.LAB_CREATE_LATERAL_CONVERSATION_ID !== conversationId ||
+        env.LAB_CREATE_LATERAL_MESSAGE_ID !== sourceMessageId || !/^guest:[a-f0-9]{64}$/.test(sourceMessageId)) return;
+    const turn = { hotelId: hash(hotelId), conversationId: hash(conversationId), turnId: hash(sourceMessageId) };
+    const key = hash(JSON.stringify([turn.hotelId, turn.conversationId, turn.turnId, instrument]));
+    return new TurnObservation(env.SIN_RDA_DIRECTORY, {
+      version: captureVersion, instrument, key, turn, sourceRef: turn.turnId, recordedAt: new Date().toISOString(),
+      historyStatus: "unavailable", input: null, inputTruncated: false, before: projectState(undefined),
+    }, { hotelId, conversationId, messageId: sourceMessageId }, undefined, randomUUID(),
+    writer ? { instanceRef: hash(writer.instanceId), buildRef: hash(writer.buildId) } : undefined);
+  } catch {
+    return undefined;
+  }
+}
+
+export async function withGuestTurnLifecycle<T>(
+  observer: TurnObservation | undefined, run: () => Promise<T>, classify: (result: T) => AttemptOutcome,
+) {
+  if (!observer) return run();
+  const scope: ObservationScope = { observer, active: true, outer: true };
+  try {
+    const result = await runIsolated(scope, run);
+    try {
+      observer.setAttemptOutcome(classify(result));
+    } catch {
+      observer.markPartial();
+    }
+    return result;
+  } catch (error) {
+    observer.noteAttemptFailure();
+    throw error;
+  } finally {
+    scope.active = false;
+    observer.finish();
+  }
+}
+
+export function claimGuestTurnLifecycle(msg: ChannelMessage) {
+  const scope = observationScope.getStore();
+  if (!activeScope(scope) || !scope.outer) return;
+  try {
+    if (scope.observer.claimHandler(msg)) return scope.observer;
+  } catch {
+    scope.observer.markPartial();
+  }
+}
+
+function administrativeObserver(hotelId: string, conversationId: string) {
+  const scope = observationScope.getStore();
+  if (activeScope(scope) && scope.outer && scope.observer.matchesObject(hotelId, conversationId)) return scope.observer;
+}
+
+const administrativeConditions = { shell: "shell-upsert", acquire: "guard-absent", release: "guard-matches" } as const;
+type AdministrativeUpdate = {
+  $set?: Record<string, unknown>;
+  $unset?: Record<string, unknown>;
+  $setOnInsert?: Record<string, unknown>;
+};
+const administrativePathAllowlist = new Set(["_id", "conversationWriterGuard", ...auditFields]);
+
+export function observeAdministrativeRequest(
+  hotelId: string, conversationId: string, phase: keyof typeof administrativeConditions, update: AdministrativeUpdate,
+) {
+  const observer = administrativeObserver(hotelId, conversationId);
+  if (!observer) return;
+  try {
+    const requestedUpdatedAt = (update.$set ?? update.$setOnInsert)?.updatedAt;
+    if (typeof requestedUpdatedAt !== "string") {
+      observer.markPartial();
+      return;
+    }
+    const set = effectivePaths(update.$set ?? {});
+    const unset = effectivePaths(update.$unset ?? {});
+    const setOnInsert = effectivePaths(update.$setOnInsert ?? {});
+    const safe = (path: string) => administrativePathAllowlist.has(path);
+    const adminOperationId = observer.nextAdministrativeOperation();
+    if (observer.recordAdministrative({
+      kind: "request", phase, adminOperationId, requestedUpdatedAt, condition: administrativeConditions[phase],
+      set: set.filter(safe), unset: unset.filter(safe), setOnInsert: setOnInsert.filter(safe),
+      pathsComplete: [...set, ...unset, ...setOnInsert].every(safe),
+    })) return { observer, adminOperationId };
+  } catch {
+    observer.markPartial();
+  }
+}
+
+export function observeAdministrativeReceipt(
+  operation: ReturnType<typeof observeAdministrativeRequest>, receipt?: unknown, threw = false,
+) {
+  if (!operation) return;
+  try {
+    const raw = object(receipt);
+    const counts = { matchedCount: count(raw.matchedCount), modifiedCount: count(raw.modifiedCount),
+      upsertedCount: count(raw.upsertedCount) };
+    const acknowledged = typeof raw.acknowledged === "boolean" ? raw.acknowledged : undefined;
+    operation.observer.recordAdministrative({
+      kind: "receipt", adminOperationId: operation.adminOperationId,
+      receipt: threw ? "exception" : receipt == null ? "absent" : "present",
+      acknowledged, result: { outcome: acknowledged === false ? "uncertain" : classifyUpdateOneCounts(counts), ...counts },
+    });
+  } catch {
+    operation.observer.markPartial();
+  }
+}
+
+export function observeAdministrativeInspection(
+  hotelId: string, conversationId: string, stage: ReadStage, status: string,
+  guard: Extract<AdministrativeEvent, { kind: "inspection" }>["guard"], document?: unknown, adminOperationId?: string,
+) {
+  const observer = administrativeObserver(hotelId, conversationId);
+  if (!observer) return;
+  try {
+    observer.recordAdministrative({ kind: "inspection", stage, status, guard, adminOperationId,
+      document: document === undefined ? undefined : projectLateralDocument(document) });
+  } catch {
+    observer.markPartial();
+  }
+}
+
+export function observeOwnershipResult<T extends { status: string; idempotent?: boolean }>(
+  hotelId: string, conversationId: string, phase: AdministrativePhase, result: T, adminOperationId?: string,
+): T {
+  const observer = administrativeObserver(hotelId, conversationId);
+  try {
+    observer?.recordAdministrative({ kind: "ownership-result", phase, status: result.status,
+      idempotent: result.idempotent, adminOperationId });
+  } catch {
+    observer?.markPartial();
+  }
+  return result;
 }
