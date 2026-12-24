@@ -19551,3 +19551,23 @@ AGPT confirmó 83 pruebas runtime y 168 offline aprobadas, incluida CLI. Guardia
 LAB-05 operacional sigue pendiente de ejecución autorizada y de acreditar la procedencia, la ventana exclusiva, el par de lecturas persistidas y el original SIN propio.
 
 [Auditoría de cajas y rangos acreditados](.runtime-analysis/runtime-map-v1/00-snapshot.md#refresh-focal-vigente--lab-sin-rda-05-prep).
+
+---
+
+### EXP-SIN-RDA-TURN-LIFECYCLE-01
+
+- Clasificación del cambio: `existing_repo_change`. Clasificación documental: `hito_plus_evolucion`.
+- Commit técnico: `84fa344707dfb6108503e007ffe948400f1dc8b5` (`feat(sin-rda): observe full Web turn lifecycle and reconcile evidence`). Push confirmado en `origin/main` (`refs/heads/main`).
+- Gate Guardian: `valid`. Canonicidad: `mantiene`. El estado conversacional y el ownership siguen siendo las fuentes de verdad.
+
+La instrumentación experimental optativa observa el turno Web desde la autorización y el ownership hasta la salida del handler y el release. Registra las operaciones administrativas, la decisión y la escritura con sus recibos. El evaluador y la CLI validan la procedencia del original SIN para la reconciliación offline por intento.
+
+**FIX01.** Pasaron 194/194 pruebas offline, 150/150 pruebas runtime y TypeScript. Las once huellas auditadas coinciden con el paquete validado.
+
+**LAB-06.** Guardian acreditó paridad funcional Web T0–T2. Control y experimento retomaron Create en T2. Coincidieron las huellas de slots y respuestas de T1 y T2. La observación del ciclo fue válida y se verificaron `guardContinuity` y `continuity`. La reconciliación S0 → ancla → patch → release → S1 conservó las seis facetas protegidas. El estado intermedio fue derivado (`derived`). S1 se tomó antes de T2.
+
+Guardian verificó 13/13 huellas del manifiesto contra el commit, incluidas las de `package.json` y `pnpm-lock.yaml`, y once comprobantes SHA-256 de evidencia en precommit. SHA-256 del informe offline: `958906ddb80304cf6f2b3ba66c96ef408bb1f0d9c1880c8c4ef44052835a7205`. Antes del commit, `begasist-demo-suite` estaba detenido (`exited`, PID 0) con `SIN_RDA_CAPTURE`, `SIN_RDA_TURN_LIFECYCLE` y `LAB_CREATE_LATERAL_ENABLED` en `0`.
+
+**Límites de LAB-06.** El informe registra `effect: false`, `rda_application: unknown`, `originalStatus: unavailable` y `operationalAuthorization: false`. La exclusividad operacional sigue sin verificar. La atribución causal y la evaluación integrada SIN–RDA quedan pendientes. AGPT y AH excluyeron estas tres condiciones del criterio de cierre técnico.
+
+[Auditoría de cajas y cinco rangos acreditados](.runtime-analysis/runtime-map-v1/00-snapshot.md#refresh-focal-vigente--exp-sin-rda-turn-lifecycle-01).

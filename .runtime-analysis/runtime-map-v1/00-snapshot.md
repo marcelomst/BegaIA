@@ -2,7 +2,51 @@
 
 # Runtime Map V1 — Snapshot
 
-## Refresh focal vigente — LAB-SIN-RDA-05-PREP
+## Refresh focal vigente — EXP-SIN-RDA-TURN-LIFECYCLE-01
+
+```yaml
+hito_id: EXP-SIN-RDA-TURN-LIFECYCLE-01
+commit_base: 84fa344707dfb6108503e007ffe948400f1dc8b5
+technical_push: confirmed
+previous_snapshot_commit: 975450adbacefcdb4c75e5452d6f6157c4a8824b
+messageHandler_lines: 16175
+previous_messageHandler_lines: 16158
+scanned_file: lib/handlers/messageHandler.ts
+top_level_code_refs_status: fresh
+internal_code_refs_status: needs_refresh
+global_freshness_claim_allowed: false
+functions:
+  preLLM: L6310-L6523
+  bodyLLM: L7816-L15077
+  posLLM: L15572-L15613
+  handleIncomingMessage: L15625-L15627
+  handleIncomingMessageWithPlanner: L15675-L16175
+runtime_boxes_audit:
+  touched:
+    - runtime.messageHandler.handleIncomingMessage
+  reviewed:
+    - runtime.messageHandler.persistenceReply
+    - runtime.messageHandler.preLLM
+    - runtime.messageHandler.bodyLLM.turnDecision
+    - runtime.messageHandler.bodyLLM.operationalCorridors.reservation.create
+    - runtime.messageHandler.bodyLLM.operationalCorridors.faqPoliciesAmenities
+  forbidden_touched: []
+  undeclared_touched: []
+  parity_tests:
+    status: present
+    details:
+      - FIX01 acreditó 150 pruebas runtime, incluidas paridad focal y ownership.
+      - LAB-06 acreditó paridad manual Web T0–T2.
+  code_refs_status: needs_refresh
+  runtime_map_refresh_required: true
+  verdict: valid
+```
+
+Guardian recalculó cinco rangos de función. El planner creció 17 líneas. Las referencias internas siguen en `needs_refresh`.
+
+<a id="refresh-focal-vigente--lab-sin-rda-05-prep"></a>
+
+## Refresh focal histórico — LAB-SIN-RDA-05-PREP
 
 ```yaml
 hito_id: LAB-SIN-RDA-05-PREP

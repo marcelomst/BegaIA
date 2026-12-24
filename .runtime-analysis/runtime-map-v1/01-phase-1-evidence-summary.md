@@ -15,7 +15,32 @@ Su objetivo es consolidar la evidencia actual del runtime para que los niveles p
 
 ---
 
-## Refresh focal vigente — LAB-SIN-RDA-05-PREP
+## Refresh focal vigente — EXP-SIN-RDA-TURN-LIFECYCLE-01
+
+```yaml
+hito_id: EXP-SIN-RDA-TURN-LIFECYCLE-01
+commit_base: 84fa344707dfb6108503e007ffe948400f1dc8b5
+technical_push: confirmed
+previous_snapshot_commit: 975450adbacefcdb4c75e5452d6f6157c4a8824b
+messageHandler_lines: 16175
+previous_messageHandler_lines: 16158
+scanned_file: lib/handlers/messageHandler.ts
+top_level_code_refs_status: fresh
+internal_code_refs_status: needs_refresh
+global_freshness_claim_allowed: false
+functions:
+  preLLM: L6310-L6523
+  bodyLLM: L7816-L15077
+  posLLM: L15572-L15613
+  handleIncomingMessage: L15625-L15627
+  handleIncomingMessageWithPlanner: L15675-L16175
+```
+
+FIX01 aprobó 194/194 pruebas offline, 150/150 runtime y TypeScript. LAB-06 acreditó paridad Web T0–T2 y continuidad con estado intermedio derivado. La exclusividad operacional sigue sin verificar y quedan pendientes la atribución causal y la evaluación integrada SIN–RDA. [Auditoría de cajas](00-snapshot.md#refresh-focal-vigente--exp-sin-rda-turn-lifecycle-01).
+
+<a id="refresh-focal-vigente--lab-sin-rda-05-prep"></a>
+
+## Refresh focal histórico — LAB-SIN-RDA-05-PREP
 
 ```yaml
 hito_id: LAB-SIN-RDA-05-PREP
