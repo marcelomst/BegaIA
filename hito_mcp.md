@@ -19594,3 +19594,25 @@ La adecuación semántica queda pendiente por falta del original propio (`origin
 **Validación.** Pasaron 179 pruebas offline en cuatro suites, con cero fallidas u omitidas. TypeScript aprobó el proyecto y los tres scripts. Cuatro informes sintéticos coincidieron byte a byte con la base formal y legacy. El control positivo con acreditación causal independiente conservó `effect: true` y `application: applied`.
 
 **Runtime Map V1.** Guardian revisó `runtime.messageHandler.handleIncomingMessage` y `runtime.messageHandler.persistenceReply`. Registró cero cajas tocadas, prohibidas o sin declarar, paridad presente y veredicto `valid`. Los rangos del handler se conservan. Las referencias internas en `needs_refresh` son preexistentes y este hito no requiere actualizar el mapa.
+
+---
+
+### GOV-EXPERIMENTAL-EVIDENCE-CLOSURE-01
+
+- Clasificación del cambio: `existing_repo_change`. Clasificación documental: `hito_plus_evolucion`.
+- Commit técnico: `6e5d71688338448d3ee4da7e146b6486274cc33a` (`docs(governance): admit experimental evidence validation for external operational changes`). Push confirmado en `origin/main` (`refs/heads/main`).
+- Veredicto de Guardian: `valid`. Canonicidad: `mantiene`. El [Operating Model](docs/architecture/system_operating_model.md#experimental_evidence_validation) conserva la única lista de tipos admitidos. El workflow, la plantilla de hito y la cápsula remiten a esa autoridad.
+
+**Contrato publicado y activación pendiente.** El Operating Model incorporó `experimental_evidence_validation` como tipo de `external_operational_change`. Los perfiles externos de `repo_guardian` y `hdoc` aún restringen esa vía a `operating_environment_cutover`. La alineación de perfiles queda fuera del alcance de este hito. Todo cambio material versionable necesario para producir el resultado determina la clasificación `existing_repo_change`.
+
+**Evidencia exigida.** El producto externo es el resultado obtenido con instrumentos existentes conforme a un protocolo. A los 18 campos comunes de evidencia sustitutiva se suman tres obligatorios para el tipo experimental y opcionales para `operating_environment_cutover`:
+
+- `immutable_evidence_digests` acredita las huellas verificables de los artefactos originales.
+- `approval_references` identifica las autorizaciones originales de AH para las acciones, el uso de datos y la custodia.
+- `known_limitations` consigna las limitaciones conocidas o declara explícitamente que no se conocen.
+
+Guardian verifica el cumplimiento del protocolo, la revisión de cada instrumento identificada en `validations_performed` y el resultado registrado en `validations_result`. Puede admitir un resultado negativo o indeterminado si se cumplió el protocolo y la evidencia está completa. Guardian valida la elegibilidad y HDOC consume su dictamen.
+
+**Autorizaciones.** Antes de cada operación, AH debe haber autorizado las acciones experimentales, el uso de datos y la custodia correspondientes. Para registrar experimentos anteriores a la vigencia del tipo, Guardian debe poder verificar la evidencia y los permisos originales. Una aprobación retroactiva no subsana permisos faltantes. AGPT autoriza la admisión documental mediante `agpt_transition_authorization`. Tanto la admisión como el veredicto de evidencia carecen de efecto habilitante operacional.
+
+**Validación de Guardian.** El cotejo estático dio conformidad en 10/10 escenarios y resolvió 6/6 enlaces internos. Las huellas SHA-256 de los cuatro archivos publicados coincidieron con las de precommit. El commit técnico abarcó cuatro archivos, 90 inserciones y 22 eliminaciones. Guardian aprobó `git diff --check`.
