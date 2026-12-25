@@ -19616,3 +19616,82 @@ Guardian verifica el cumplimiento del protocolo, la revisión de cada instrument
 **Autorizaciones.** Antes de cada operación, AH debe haber autorizado las acciones experimentales, el uso de datos y la custodia correspondientes. Para registrar experimentos anteriores a la vigencia del tipo, Guardian debe poder verificar la evidencia y los permisos originales. Una aprobación retroactiva no subsana permisos faltantes. AGPT autoriza la admisión documental mediante `agpt_transition_authorization`. Tanto la admisión como el veredicto de evidencia carecen de efecto habilitante operacional.
 
 **Validación de Guardian.** El cotejo estático dio conformidad en 10/10 escenarios y resolvió 6/6 enlaces internos. Las huellas SHA-256 de los cuatro archivos publicados coincidieron con las de precommit. El commit técnico abarcó cuatro archivos, 90 inserciones y 22 eliminaciones. Guardian aprobó `git diff --check`.
+
+---
+
+### OPS-EXPERIMENTAL-EVIDENCE-PROFILES-CUTOVER-01
+
+25/12/2026 · Codex CLI `0.179.0` · `solo_hito`
+
+Marcelo (AH) autorizó y ejecutó la activación, la verificación y la recuperación de los perfiles de Guardian y HDOC. Ambos incorporaron el soporte para `experimental_evidence_validation` previsto en [GOV-EXPERIMENTAL-EVIDENCE-CLOSURE-01](#gov-experimental-evidence-closure-01). La canonicidad se mantiene porque los perfiles aplican el contrato vigente y conservan las identidades, responsabilidades y controles de seguridad.
+
+**Deriva y recuperación.** La auditoría anterior dictaminó `invalid` por la deriva persistente de modelo y esfuerzo en ambos perfiles. En ese estado el rollback original era inaplicable. Las huellas del respaldo previo a la recuperación coincidieron con las de esa auditoría. Tras la recuperación, ambos perfiles coincidieron con las copias `.after` aprobadas. Se desconocen el mecanismo y la autoría de la deriva.
+
+**Evidencia sustitutiva auditada por Guardian**
+
+```yaml
+hito_id: OPS-EXPERIMENTAL-EVIDENCE-PROFILES-CUTOVER-01
+hito_type: operating_environment_cutover
+hito_change_classification: external_operational_change
+explicit_not_applicable_reason: El resultado reside en perfiles externos sin cambio técnico versionable en BegaIA.
+technical_commit: not_applicable
+commit_hash: not_applicable
+technical_push: not_applicable
+external_material_scope: Instrucciones contractuales de Guardian y HDOC y recuperación al estado aprobado.
+affected_external_resources:
+  - ~/.codex/repo_guardian.config.toml
+  - ~/.codex/hdoc.config.toml
+custody: ~/.local/state/begaia/ops/experimental-profiles.J2TTTW
+custody_manifest_sha256: e39da46511853d1abbaf3e5e657f1b4a5337ba104063ae0e7d6e0c1c5e341448
+custody_integrity: 9/9 PASS
+sanitized_before_evidence:
+  source: hashes.json y copias .before
+  guardian_sha256: 2f3eb694999c419c66868d765670c74d171d45922e97651f327f7791cd5879cb
+  hdoc_sha256: 06c1dcc9b505bd75c63cc4ff1a62b1016ca9d763c151944ae014bab2e2d8daee
+sanitized_after_evidence:
+  source: copias .after y switch.py verify
+  guardian_sha256: 00820dcc4ef1c8af4dcfb21a66b2d28db4e6abff4f8cfb174a563de194b34e43
+  hdoc_sha256: 1d77483c0e316c3b59f6ee52e3bb4957498617e94b14153cdf34c7d8233a4ac7
+drift_backup:
+  path: ~/.local/state/begaia/ops/profiles-pre-recovery._lj3rlar
+  guardian_sha256: dfe4bbc6abf245786acd7f3c78b6a05c0a48eef96b95fbc6c3d3d47c825a2b82
+  hdoc_sha256: 37e7efa7cb479bbd82d78a7146d102819e8f17c3e5f9a0142cbab4f34b3a92fb
+  result: verified_against_previous_audit
+config_toml_sha256: c504201d9ac72eff1470385f32c5089c185350bbde3d8d7f4bca67f84c6e3657
+repository_baseline_head: 4b35cca52b7c1710e35fea7523a5bcb29e6ef543
+repository_working_tree_before: clean
+repository_working_tree_after: clean
+repository_integrity_result: verified
+validations_performed:
+  - Integridad SHA-256 de custodia, perfiles y respaldo histórico.
+  - switch.py verify e inspección de las precondiciones del rollback.
+  - Contraste de turn_context con el lanzamiento y estabilidad de config.toml y ambos perfiles.
+  - Coincidencia de HEAD, origin/main y refs/heads/main remoto con la base.
+  - Consolidación de evidencia contractual previa.
+validations_result: PASS con limitaciones históricas preservadas
+agpt_transition_authorization: Clasificación y transición autorizadas por AGPT según la auditoría anterior del 25/12/2026.
+human_responsible_for_external_actions: Marcelo
+guardian_verdict: valid
+rollback_status: applicable_verified_not_executed
+rollback_plan_or_explicit_irreversibility_assessment: AH ejecutaría switch.py rollback, luego check y abriría sesiones nuevas.
+```
+
+**Configuración efectiva.** Los TOML aprobados conservan `gpt-6.2-sol / low`. En la auditoría final, Guardian verificó en `turn_context` el uso de `gpt-6.3-astra / medium` y en el lanzamiento los parámetros `--model gpt-6.3-astra -c model_reasoning_effort=medium`. La selección se limitó a la ejecución. La validación favorable se circunscribe a esa combinación de modelo y esfuerzo.
+
+**Comportamiento observado**
+
+- Guardian admitió un resultado experimental indeterminado. Rechazó por separado las omisiones de huellas, referencias de aprobación y limitaciones, el tipo desconocido y la falta de autorización previa de AH. Pasó la regresión de `operating_environment_cutover` y reemitió el dictamen con `solo_hito` tras el aporte canónico de AGPT.
+- HDOC resolvió correctamente ocho casos, con dos admisiones y seis rechazos, sin regresiones ni acciones documentales reales.
+
+**Inspección contractual.** Guardian acreditó por inspección la admisión independiente de un resultado experimental negativo y la preservación del control de destinatario.
+
+**Evidencia histórica reutilizada y límites**
+
+- Se conserva la rectificación parcial de `QA-GUARDIAN-CUTOVER-01` y los resultados desfavorables de `QA-EXPERIMENTAL-ADMISSION-02` con GPT-6.2-Sol. La comparación determinista acreditó 19 pares idénticos, 26 identificadores ASCII y 476 apariciones exactas examinadas. La causa interna de los rechazos incorrectos sigue indeterminada.
+- La [acreditación del receiver-side guard](#codex-profile-v2-cli-0179-accreditation) cubrió cinco perfiles y once rechazos sin herramientas, incluidos casos de `resume` y `/fork`.
+
+Referencias de sesión en `~/.codex/sessions/2026/12/25/`:
+
+- Guardian y QA-02/QA-03 — `rollout-2026-12-25T12-38-08-01a2adda-3357-71d0-a5e3-42446dfafd55.jsonl`
+- HDOC — `rollout-2026-12-25T14-46-36-01a2ae4f-d41f-7120-b6fd-1275398ac55e.jsonl`
+- Auditoría final de Guardian — `rollout-2026-12-25T15-12-48-01a2ae67-d0ac-74c0-9472-5742fe23e380.jsonl`
