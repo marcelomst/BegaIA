@@ -19695,3 +19695,94 @@ Referencias de sesión en `~/.codex/sessions/2026/12/25/`:
 - Guardian y QA-02/QA-03 — `rollout-2026-12-25T12-38-08-01a2adda-3357-71d0-a5e3-42446dfafd55.jsonl`
 - HDOC — `rollout-2026-12-25T14-46-36-01a2ae4f-d41f-7120-b6fd-1275398ac55e.jsonl`
 - Auditoría final de Guardian — `rollout-2026-12-25T15-12-48-01a2ae67-d0ac-74c0-9472-5742fe23e380.jsonl`
+
+---
+
+### LAB-SIN-RDA-06-ORIGINAL-PREP
+
+25/12/2026 · Balance del intento preservado del 24/12/2026 · `solo_hito`
+
+En [SIN-RDA-DEVELOPER-EVIDENCE-01](#sin-rda-developer-evidence-01) ya se habían verificado la vinculación de la ejecución y la paridad Web de [T0 a T2](#exp-sin-rda-turn-lifecycle-01). Faltaba un original propio para revisar la semántica. Guardian acreditó después el original SIN V2 del mismo intento y validó ambos paquetes y sus vistas Developer separadas.
+
+- **Admisión lateral** (`lateral_admission: supported`). La consulta sobre la inclusión de Wi-Fi admitía tratamiento informativo sin instrucciones ni datos nuevos que exigieran modificar la reserva.
+- **Conservación propuesta** (`proposed_conservation: supported`). El propósito de reservar y el borrador Create activo en recolección respaldaban mantenerlo pendiente. Aún faltaba `roomType`.
+- **Ejecución observada.** La decisión `informational_lateral` quedó vinculada a `mhFlowGraph.plan`. Se cumplieron los 17 predicados de `createLateralAdmission v2`. Se verificaron los vínculos entre decisión, solicitud, recibo y desenlace, la conformidad con la regla y la continuidad del guard. La escritura cambió la categoría. En ambos extremos se conservaron cinco facetas protegidas presentes y `createDraftRevision` ausente. Se observó S1 antes de T2 en Web. El estado intermedio de la escritura se derivó al reconciliar los extremos.
+- **Resultado formal RDA.** Ambas vistas conservaron la misma huella del bloque formal. El veredicto sigue indeterminado. La procedencia acreditada del original y la conservación observada dejan sin acreditar la cobertura exclusiva de escritores y la causalidad exclusiva. Siguen pendientes los fundamentos formales de foco y vínculo.
+
+**Evidencia sustitutiva auditada por Guardian**
+
+```yaml
+hito_id: LAB-SIN-RDA-06-ORIGINAL-PREP
+hito_type: experimental_evidence_validation
+hito_change_classification: external_operational_change
+technical_commit: not_applicable
+commit_hash: not_applicable
+technical_push: not_applicable
+explicit_not_applicable_reason: Los instrumentos ya estaban publicados. Solo se produjeron resultados externos privados, sin cambios técnicos versionables.
+external_material_scope: Exportación del input, un COUNT y una GEN vinculada, preservación del resultado nativo, acreditación del original, dos revisiones y dos vistas.
+affected_external_resources: Custodia LAB-06, laboratorio SIN, servicio OpenAI, journals, ledger, recibos y derivados privados.
+sanitized_before_evidence: {original_status: unavailable, semantic_status: pending, semantic_reason: own_original_required, verdict: indeterminate}
+sanitized_after_evidence: {original_status: accredited, lateral_admission: supported, proposed_conservation: supported, formal_block_invariance: verified}
+repository_baseline_head: a7698a7b747f42d14452e6daf235a2956ec98a2d
+repository_working_tree_before: Árbol visible limpio en 736b65f4c448fa846f82edf9fec9ed25fc1a43b0 con residuales previos.
+repository_working_tree_after: Árbol visible limpio al finalizar el experimento y al admitirlo. Se preservaron .gitignore, .npmrc y .vscode/settings.json en skip-worktree.
+repository_integrity_result: PASS. HEAD, origin/main y main remoto coincidieron en el baseline de admisión. Los cambios intermedios fueron documentales y de gobernanza.
+validations_performed:
+  web_revision: 84fa344707dfb6108503e007ffe948400f1dc8b5
+  developer_revision: 0e9d175cac1ec7a1cbf5cadc82790b7e135c91ca
+  sin_v2_instrument_sha256: bc457194ed9c7e79c1481cf5208a49be8b41a296703a9c2eb853b182a367ce5d
+  protocol: Cotejo de 13 huellas Web, identidad, autorizaciones, 24 archivos y 11 comprobantes de custodia, input, solicitudes, registros, original y derivados.
+validations_result: Protocolo cumplido, custodia íntegra, SIN V2 válido, ambos paquetes verificados y bloque formal invariante.
+agpt_transition_authorization: Solo admisión documental histórica tras GOV-EXPERIMENTAL-EVIDENCE-CLOSURE-01 y OPS-EXPERIMENTAL-EVIDENCE-PROFILES-CUTOVER-01.
+human_responsible_for_external_actions: Marcelo (AH)
+guardian_verdict: valid
+final_evidence_verdict: valid
+rollback_plan_or_explicit_irreversibility_assessment: Transmisión, solicitudes y consumo históricos irreversibles. Sin rollback técnico aplicable. Derivados separados y sujetos a la custodia original.
+immutable_evidence_digests:
+  algorithm: SHA-256
+  historical_report: 958906ddb80304cf6f2b3ba66c96ef408bb1f0d9c1880c8c4ef44052835a7205
+  custody_guardian_manifest: 663ea22c28d6b6d2bd35d11d3679c779c08cc86b4ccc5ed37ca14a5b9d64894f
+  canonical_input: b1e4ee23740659d929750aac8cba7348a02319f251c156d955480cc2199a6ae3
+  count_record: 0267f9a224c6e7a177d230a647ab57d7ca7ce72cc0b67fefc51bb74e260d0546
+  native_result: 69f49e194b4a229a1e5cf47e2e23da36d7d3b106fad6d4ccb840c1bd262b46cc
+  original_sin_v2: ac144af57c45466a399b679f3341d7e2623ca4e3672de4f9f78e211f3b9b65e2
+  original_accreditation: 2acf8a442bbb64362cc893c2f089bc5db996528bcabae262b9fed768fb8c3492
+  lateral_admission_review: 00da7f6039126f73480e2fc886b1c7dfff507849b56c38e47dcb94a4962d893e
+  lateral_admission_developer: 5bf3739f66bc3cb87100de044b26d9c38de5fbf0a5f4b331bdc260b8106654c3
+  proposed_conservation_review: 3d0dd8d09ae2f6a74c9079d5ab8e1c65581e7b7a56ed70302f9a5f6a54438478
+  proposed_conservation_developer: 772d8f5bbf8f0b5f77eed4dd82eef7f63ffc8d204795beb00d66a9143a00b90e
+  formal_block: c2b63ad53223c9e1d495d97b6cc6df901327190add6c0ed79e6a2ba65b860314
+approval_references:
+  date_utc: "2026-12-24"
+  custody_and_offline_reprocessing: 01a2a827-892f-7452-bd56-b27696f9bc5e 13:05:01Z AGPT-AH
+  independent_semantic_review: 01a2a7ee-8d89-7621-9937-2c1fbf096140 18:37:34Z
+  original_preparation_session: 01a2a86d-5b04-7f50-a28f-c141f0ae87e8
+  preparation: 14:57:59Z admisibilidad
+  count_and_data_transmission: 15:34:31Z AH autorizó exportación y transmisión del mensaje y allowedContext a OpenAI para un COUNT sin GEN.
+  generation: 15:45:06Z AH autorizó lab06-original-gen-01 con igual input e instrumento, sin COUNT adicional y reserva máxima de USD 0.11454.
+  original_accreditation_and_materialization: 18:23:22Z original privado
+  developer_evaluation: 18:44:10Z y 18:59:07Z vistas separadas
+  final_ah_receipt: 19:26:11Z BOTH_VERIFIED
+  final_guardian_audit: 19:28:38Z valid
+known_limitations:
+  answer_content: pending
+  answer_content_reason: hotel_source_required
+  hotel_source_required: pendiente
+  isolation: unverified
+  provenanceVerified: false
+  effect: false
+  requested: {}
+  phase: unknown
+  conserved: []
+  application: unknown
+  verdict: indeterminate
+  operationalAuthorization: false
+  reviewer_count: 1
+  blind_review: false
+  intermediate_state: derived
+  custody_expires_at: "2026-12-31T00:00:00-03:00"
+```
+
+**Alcance.** Un único revisor independiente evaluó ambos objetos sin cegamiento. El resultado se limita al intento preservado. La factualidad hotelera requiere una fuente independiente. La admisión documental mantiene el vencimiento de custodia y no habilita nuevas acciones ni uso operacional.
+
+**Consumo.** Se registraron 1631 tokens de entrada y 240 de salida. La reserva local fue de USD 0.11454. AH informó una variación del crédito de USD 8.27 a USD 8.25 (−USD 0.02). Las dos fuentes no acreditan el costo facturado exacto.
