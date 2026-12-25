@@ -263,7 +263,7 @@ hito. Sus únicos valores son:
   Requiere commit técnico.
 - `external_operational_change`: el objetivo material ocurre íntegramente sobre
   recursos externos a BegaIA y no requiere un cambio versionable para producir
-  su resultado operativo. No requiere commit técnico.
+  su resultado operativo o experimental. No requiere commit técnico.
 
 No existe categoría `mixed`. Si existe al menos un cambio material versionable
 necesario para cumplir el objetivo, todo el hito se clasifica como
@@ -279,11 +279,12 @@ necesario para cumplir el objetivo, todo el hito se clasifica como
 La ausencia legítima de `hito_type` se representa omitiendo el campo. No se
 usan sentinels ni valores artificiales para expresar ausencia.
 
-`external_operational_change` queda inicialmente permitido sólo para:
+La única allowlist vigente de `external_operational_change` es:
 
 ```yaml
-initially_allowed_hito_types:
+allowed_hito_types:
   - operating_environment_cutover
+  - experimental_evidence_validation
 ```
 
 Agregar otro `hito_type` requiere una modificación explícita posterior de este
@@ -322,15 +323,39 @@ Guardian sólo puede determinar `external_operational_change` elegible cuando:
 - `hito_type` está expresamente permitido por este Operating Model;
 - el alcance material es íntegramente externo al repositorio;
 - no existe cambio material versionable oculto o pendiente;
-- AGPT autorizó la transición operativa;
+- AGPT autorizó la transición correspondiente al tipo;
 - Guardian verificó evidencia sustitutiva completa;
 - Guardian emitió `guardian_verdict: valid`.
 
-Queda prohibido usar `not_applicable` cuando existe código, configuración,
-template o documentación canónica versionable; sólo falta ejecutar el commit;
-el working tree contiene cambios atribuibles al hito; la evidencia externa es
-incompleta; el `hito_type` no está permitido; o se intenta usar el `HEAD` de
-baseline como commit del hito.
+Queda prohibido usar `not_applicable` cuando el objetivo material requiere código,
+configuración, template o documentación canónica versionable; sólo falta ejecutar
+el commit; el working tree contiene cambios atribuibles al hito; la evidencia
+externa es incompleta; el `hito_type` no está permitido; o se intenta usar el
+`HEAD` de baseline como commit del hito.
+
+#### experimental_evidence_validation
+
+El producto material es el resultado externo obtenido conforme a un protocolo
+con instrumentos existentes, cada uno identificado por revisión verificable en
+`validations_performed`. Si producirlo requiere algún cambio material versionable
+en el repositorio, rige `existing_repo_change`. El registro histórico posterior
+por HDOC pertenece al cierre documental y se audita por separado.
+
+Para este tipo, `agpt_transition_authorization` autoriza la admisión documental.
+Guardian verifica que AH haya autorizado efectivamente las acciones experimentales,
+el uso de datos y la custodia antes de cada operación correspondiente. La admisión
+por AGPT y la validez de la evidencia no habilitan acciones operacionales.
+
+Se admite registrar experimentos anteriores a la vigencia del tipo si Guardian
+puede verificar la evidencia y las autorizaciones originales. Una aprobación
+retroactiva no subsana la falta de autorización operacional en su momento.
+
+Guardian verifica el cumplimiento del protocolo y el resultado informado en
+`validations_result`. Un resultado negativo o indeterminado es admisible con
+protocolo cumplido y evidencia completa. El veredicto acredita la validez de
+la evidencia independientemente del éxito experimental. Si falta evidencia,
+se incumplió el protocolo o falta alguna autorización exigida, Guardian bloquea
+el pase a HDOC.
 
 ### Substitute Evidence
 
@@ -357,10 +382,19 @@ guardian_verdict: valid
 rollback_plan_or_explicit_irreversibility_assessment: <plan_or_assessment>
 ```
 
-Puede agregarse como evidencia contextual: `backup_identifier`,
+Para `experimental_evidence_validation` se agregan obligatoriamente al bloque
+común los tres campos siguientes:
+
+```yaml
+immutable_evidence_digests: <huellas verificables de los artefactos originales>
+approval_references: <referencias verificables a autorizaciones originales de AH para acciones, datos y custodia>
+known_limitations: <limitaciones conocidas o declaración explícita de que no se conocen>
+```
+
+Para `operating_environment_cutover` estos tres campos siguen siendo opcionales.
+En ambos tipos puede agregarse como evidencia contextual `backup_identifier`,
 `rollback_execution_evidence`, `external_tool_or_service_version`,
-`timestamps`, `immutable_evidence_digests`, `session_identifiers`,
-`approval_references` y `known_limitations`.
+`timestamps` y `session_identifiers`.
 
 No son sustitutos válidos: `HEAD` baseline como technical commit;
 `origin/main` como technical push; `working_tree_clean` como technical hash;
@@ -406,6 +440,9 @@ human_responsible_for_external_actions: <person>
 repository_integrity_result: <result>
 rollback_status: <status>
 ```
+
+En `substitute_evidence_summary`, Guardian incluye los requisitos específicos
+del tipo con sus valores o referencias verificables sanitizadas.
 
 `commit_name_sugerido` preserva la interfaz histórica Guardian → HDOC y nombra
 el documentation commit que Marcelo ejecutará después de que HDOC prepare la

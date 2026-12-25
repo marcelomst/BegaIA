@@ -275,8 +275,9 @@ write.
 ### Rama external_operational_change
 
 ```text
-AGPT autoriza la transición
-→ acción externa y evidencia sustitutiva
+AGPT autoriza la transición operativa o la admisión documental según el tipo
+→ acción externa autorizada o verificación de una ejecución histórica
+→ presentación de evidencia sustitutiva
 → Guardian determina elegibilidad, integridad y rollback
 → technical_commit: not_applicable
 → commit_hash: not_applicable
@@ -292,6 +293,14 @@ Esta rama no introduce `asistente_tecnico` ni technical commit como pasos
 obligatorios. Guardian valida la allowlist, la autorización AGPT, la evidencia
 sustitutiva, la integridad del repositorio y el rollback. HDOC consume esa
 decisión; no determina elegibilidad.
+
+Para `experimental_evidence_validation`, AGPT autoriza la admisión documental.
+Guardian verifica el protocolo, las revisiones de los instrumentos, las
+autorizaciones originales de AH para acciones, datos y custodia y los campos
+adicionales de [Substitute Evidence](architecture/system_operating_model.md#substitute-evidence).
+Esto también rige para el registro histórico de experimentos previos. Una
+aprobación posterior no cubre permisos faltantes. Un resultado negativo o
+indeterminado puede ser válido sin habilitar operaciones.
 
 ### Loops mínimos
 
@@ -310,8 +319,8 @@ hito_change_classification: existing_repo_change | external_operational_change
 
 - `existing_repo_change` domina cuando existe cualquier cambio material
   versionable, aunque el hito incluya acciones externas.
-- `external_operational_change` requiere alcance íntegramente externo. Sólo
-  `operating_environment_cutover` está permitido inicialmente.
+- `external_operational_change` requiere alcance material íntegramente externo
+  y un `hito_type` de la [allowlist del Operating Model](architecture/system_operating_model.md#hito-change-classification).
 - No existe categoría `mixed`.
 - AGPT propone o autoriza; Guardian determina elegibilidad; HDOC consume.
 - `not_applicable` es una decisión contractual auditada. Nunca deriva de

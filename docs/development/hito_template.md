@@ -159,8 +159,7 @@ hito_change_classification: existing_repo_change | external_operational_change
 - `external_operational_change` sólo puede proponerse cuando el alcance material
   es íntegramente externo; `hito_type` es obligatorio y debe estar expresamente
   permitido.
-- Inicialmente, el único tipo externo permitido es
-  `operating_environment_cutover`.
+  Consultar la [allowlist del Operating Model](../architecture/system_operating_model.md#hito-change-classification).
 - No existe categoría `mixed` ni fallback desde `missing` a `not_applicable`.
 
 Para `external_operational_change`, AGPT debe aportar autorización explícita;
@@ -229,7 +228,7 @@ Para `external_operational_change`, incluir obligatoriamente:
 
 ```yaml
 hito_id: <id>
-hito_type: operating_environment_cutover
+hito_type: <tipo permitido por el Operating Model>
 hito_change_classification: external_operational_change
 explicit_not_applicable_reason: <motivo objetivo>
 external_material_scope: <alcance íntegramente externo>
@@ -246,6 +245,18 @@ agpt_transition_authorization: <autorización>
 human_responsible_for_external_actions: <responsable>
 guardian_verdict: <pending hasta auditoría | valid | invalid | split_required>
 rollback_plan_or_explicit_irreversibility_assessment: <plan o evaluación>
+```
+
+Para `experimental_evidence_validation`, identificar en `validations_performed`
+el protocolo y la revisión de cada instrumento existente. Registrar el resultado
+en `validations_result` y la admisión documental de AGPT en
+`agpt_transition_authorization`. Completar además los campos de
+[Substitute Evidence](../architecture/system_operating_model.md#substitute-evidence).
+
+```yaml
+immutable_evidence_digests: <huellas de la evidencia original>
+approval_references: <autorizaciones originales de AH para acciones, datos y custodia>
+known_limitations: <limitaciones o ausencia explícita de limitaciones conocidas>
 ```
 
 Nunca incluir secretos, tokens o valores sensibles sin sanitizar. No usar

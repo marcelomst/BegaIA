@@ -199,8 +199,8 @@ CHECK:
 - cualquier cambio material versionable fuerza `existing_repo_change`
 - en `existing_repo_change`, `hito_type` puede omitirse cuando ninguna regla
   canónica específica lo exige
-- `external_operational_change` sólo admite inicialmente
-  `hito_type: operating_environment_cutover`
+- `external_operational_change` exige un `hito_type` de la
+  [allowlist del Operating Model](architecture/system_operating_model.md#hito-change-classification)
 - `not_applicable` es una decisión auditada, nunca fallback de `missing`
 
 ---
@@ -308,7 +308,7 @@ Si la clasificación propuesta es `external_operational_change`, transportar la
 evidencia sustitutiva obligatoria definida en `system_operating_model.md`:
 
 ```yaml
-hito_type: operating_environment_cutover
+hito_type: <tipo permitido por el Operating Model>
 explicit_not_applicable_reason: <motivo objetivo>
 external_material_scope: <alcance íntegramente externo>
 affected_external_resources: <recursos>
@@ -323,6 +323,17 @@ validations_result: <resultado>
 agpt_transition_authorization: <autorización>
 human_responsible_for_external_actions: <responsable>
 rollback_plan_or_explicit_irreversibility_assessment: <plan o evaluación>
+```
+
+Para `experimental_evidence_validation`, identificar el protocolo y las revisiones
+de los instrumentos existentes en `validations_performed`. Registrar la admisión
+documental de AGPT en `agpt_transition_authorization` y transportar además los
+campos de [Substitute Evidence](architecture/system_operating_model.md#substitute-evidence).
+
+```yaml
+immutable_evidence_digests: <huellas de la evidencia original>
+approval_references: <autorizaciones originales de AH para acciones, datos y custodia>
+known_limitations: <limitaciones o ausencia explícita de limitaciones conocidas>
 ```
 
 Guardian determina elegibilidad. HDOC consume la decisión y no la infiere.
