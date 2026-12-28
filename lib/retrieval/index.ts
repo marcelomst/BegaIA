@@ -8,6 +8,9 @@ import { RecursiveCharacterTextSplitter } from "@langchain/textsplitters";
 import { OpenAIEmbeddings } from "@langchain/openai";
 import { getAstraDB, getHotelAstraCollection, getCassandraClient } from "@/lib/astra/connection";
 import { resolveCategoryForHotel } from "@/lib/categories/resolveCategory";
+import {
+  lateralResolutionFailure, lateralScopeFailure, lateralRetrievalError, type LateralScope,
+} from "@/lib/kb/createLateralFactualAssessment";
 import type { CategoryRegistry } from "@/types/categoryRegistry";
 import { normalizeForEmbedding, normalizeLang as normalizeLangCompat } from "@/lib/retrieval/utils";
 import { normalizeVersionToNumber, normalizeVersionToTag } from "@/lib/astra/hotelContent";
@@ -395,6 +398,16 @@ export async function vectorizeHotelKb(hotelId: string): Promise<{ indexed: numb
   return { indexed, skipped };
 }
 
+function checkLateralFilters(scope: LateralScope, filters: Record<string, unknown>, partial = false) {
+  for (const field of ["hotelId", "category", "promptKey", "targetLang"] as const) {
+    if (partial && !Object.hasOwn(filters, field)) continue;
+    if (filters[field] !== scope[field]) {
+      if (field === "hotelId") throw new Error("create_lateral_hotel_filter_mismatch");
+      throw lateralRetrievalError("retrieval_scope_mismatch");
+    }
+  }
+}
+
 /**
  * Búsqueda simple en Astra con filtros básicos y compatibilidad de firma.
  * Firma compat:
@@ -406,10 +419,20 @@ export async function searchFromAstra(
   hotelId: string,
   filters?: { category?: string; promptKey?: string; targetLang?: string },
   userLang?: string,
-  _options?: { forceVectorSearch?: boolean; allowedIds?: string[] }
+  _options?: { forceVectorSearch?: boolean; allowedIds?: string[]; createLateral?: boolean }
 ): Promise<string[]> {
-  // Obtiene la colección vectorial del hotel (mockeable en tests)
-  const coll = await getHotelAstraCollection(hotelId);
+  // Capture the authorized scalar values before any asynchronous resolution or merge.
+  const lateral = _options?.createLateral === true;
+  const scope = lateral ? {
+    hotelId, category: filters?.category ?? "", promptKey: filters?.promptKey ?? "", targetLang: filters?.targetLang ?? "",
+  } : null;
+  if (scope) {
+    const reason = lateralScopeFailure(scope);
+    if (reason) throw lateralRetrievalError(reason);
+    if (scope.targetLang !== userLang) throw lateralRetrievalError("language_mismatch");
+    filters = scope;
+  }
+  const legacyCollection = lateral ? undefined : await getHotelAstraCollection(hotelId);
 
   // Construye filtros básicos
   const base: Record<string, any> = { hotelId };
@@ -435,6 +458,10 @@ export async function searchFromAstra(
         promptKey: String(base.promptKey),
         desiredLang: typeof base.targetLang === 'string' ? base.targetLang : userLangNorm as any,
       });
+      if (scope) {
+        const reason = lateralResolutionFailure(resolved, scope, "terminal");
+        if (reason) throw lateralRetrievalError(reason);
+      }
       // Tomamos lang efectivo si no se especificó targetLang directamente
       if (!base.targetLang && resolved.lang && supported.has(resolved.lang)) {
         base.targetLang = resolved.lang;
@@ -445,9 +472,21 @@ export async function searchFromAstra(
       for (const [k, v] of Object.entries(mergedFilters)) {
         if (!allow.has(k)) delete (mergedFilters as any)[k];
       }
-      Object.assign(base, mergedFilters);
+      if (scope) {
+        checkLateralFilters(scope, mergedFilters, true);
+        // Only version may narrow the authorized identity.
+        if (Object.hasOwn(mergedFilters, "version")) {
+          const { version } = mergedFilters;
+          if (!(typeof version === "string" && version.trim()) && !Number.isFinite(version))
+            throw lateralRetrievalError("retrieval_scope_mismatch");
+          base.version = version;
+        }
+      } else {
+        Object.assign(base, mergedFilters);
+      }
       topK = resolved.retriever.topK;
-    } catch {
+    } catch (error) {
+      if (lateral) throw error;
       // si algo falla, seguimos con filtros básicos
     }
   }
@@ -458,6 +497,9 @@ export async function searchFromAstra(
   if (typeof topK === 'number' && Number.isFinite(topK)) {
     findOptions.limit = topK;
   }
+  if (scope) checkLateralFilters(scope, base);
+  const coll = legacyCollection ?? await getHotelAstraCollection(hotelId);
+  if (scope) checkLateralFilters(scope, base);
   const rows: any[] = await coll.find(base, findOptions).toArray();
 
   // Normaliza a array de textos (doc.text) cualquiera sea el shape (anidado o plano)

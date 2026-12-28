@@ -1,12 +1,15 @@
 
 // Path: /root/begasist/lib/handlers/messageHandler.ts
 import {
+  identifyLateralQuestion,
+  type LateralQuestion,
   decideCreateLateral,
   isPureCreateLateral,
   type CreateLateralCorrelation,
   type CreateLateralDecision,
   type CreateLateralSignals,
 } from "@/lib/handlers/pipeline/createLateralDecision";
+import { consumeLateral, renderLateral, type LateralContext, type LateralTrace } from "@/lib/kb/createLateralFactualAssessment";
 import type { ChannelMessage, ChannelMode } from "@/types/channel";
 import type { Reservation } from "@/lib/mcp/types";
 import { incAutosend } from "@/lib/telemetry/metrics";
@@ -2563,12 +2566,11 @@ function isPureLateralTurnWhileCreateActive(
   });
 }
 
-function buildPureCreateLateralFailsafeReply(
+function buildDelegatedCreateFailsafeReply(
   lang: "es" | "en" | "pt",
-  rawTurnText: string
+  subject: LateralQuestion["subject"]
 ): { category: "amenities_info" | "checkin_info" | "checkout_info"; text: string } | null {
-  const normalized = normalizeReferenceText(rawTurnText || "");
-  if (/\b(wifi|wi[- ]?fi|internet)\b/.test(normalized)) {
+  if (subject === "wifi") {
     return {
       category: "amenities_info",
       text:
@@ -2579,7 +2581,7 @@ function buildPureCreateLateralFailsafeReply(
             : "Sí, contamos con Wi-Fi en el hotel. Si querés, confirmo la red y los datos de acceso con recepción.",
     };
   }
-  if (/\b(parking|estacionamiento|aparcamiento)\b/.test(normalized)) {
+  if (subject === "parking") {
     return {
       category: "amenities_info",
       text:
@@ -2590,7 +2592,7 @@ function buildPureCreateLateralFailsafeReply(
             : "El estacionamiento está sujeto a disponibilidad. Si querés, confirmo el acceso y la operativa con recepción.",
     };
   }
-  if (/\b(checkin|ingreso|entrada|llegada|arribo)\b/.test(normalized)) {
+  if (subject === "checkin") {
     return {
       category: "checkin_info",
       text:
@@ -2601,7 +2603,7 @@ function buildPureCreateLateralFailsafeReply(
             : "Puedo confirmar el horario de check-in con recepción.",
     };
   }
-  if (/\b(checkout|salida|egreso|partida|retirada)\b/.test(normalized)) {
+  if (subject === "checkout") {
     return {
       category: "checkout_info",
       text:
@@ -13630,7 +13632,7 @@ async function bodyLLM(
             return { finalText, nextCategory, nextSlots, needsSupervision, graphResult };
           }
         }
-        const failsafeReply = buildPureCreateLateralFailsafeReply(pre.lang, kbUserText);
+        const question = identifyLateralQuestion(normalizeReferenceText(kbUserText));
         const effectsRequested = { kb: false, categoryPatch: false };
         let categoryPatchResult: Parameters<CreateLateralComparison["record"]>[0]["categoryPatchResult"] = "not_requested";
         let kbOutcome: Parameters<CreateLateralComparison["record"]>[0]["kb"] = "not_attempted";
@@ -13704,7 +13706,7 @@ async function bodyLLM(
           } catch (error) {
             kbPreparationFailed = true;
             kbOutcome = "error";
-            console.warn("[KB] answerWithKnowledge error, sigo con agentGraph:", (error as any)?.message || error);
+            console.warn("[KB] preparation error:", (error as any)?.message || error);
           }
         } else if (canonicalCorridor) {
           debugLog("[KB] skip fast-path for events followup", { text: kbUserText });
@@ -13726,7 +13728,8 @@ async function bodyLLM(
             eventFollowup: skipKbFastpath,
             visual: hasPhotoSignal || kbPrecedence?.promptKey === "room_info_img",
           },
-          failsafeCategory: failsafeReply?.category ?? null,
+          question,
+          failsafeCategory: question?.category ?? null,
         };
         const lateralDecision = comparison
           ? comparison.plan(signals, comparison.correlation)
@@ -13744,6 +13747,33 @@ async function bodyLLM(
           categoryPatchResult = "unconfirmed";
         };
         const useLateralPlan = lateralDecision.kind === "informational_lateral";
+        const plannedQuestion = useLateralPlan ? lateralDecision.question ?? question : null;
+        const hotel = pre.hotelConfig as LateralContext["config"];
+        const trace: LateralTrace = { rejection_reason: kbPreparationFailed ? "preparation_error" : null };
+        const lateral = plannedQuestion ? {
+          trace,
+          question: plannedQuestion,
+          config: hotel && { hotelId: hotel.hotelId, amenities: hotel.amenities, schedules: hotel.schedules },
+        } : undefined;
+        const resolutionLog = (source: string) => lateral ? { lateral_resolution: {
+          subject: lateral.question.subject, proposition: lateral.question.proposition, ...trace,
+          consumer_outcome: kbOutcome, final_source: source,
+        } } : {};
+        const patchCategory = async (category: string) => {
+          try {
+            await persistCreateLateralCategoryIfNeeded(
+              pre, kbUserText, dominantTurnDomain, category, lateralDecision.categoryPatchEligible, (requested) => {
+                markCategoryPatchRequested();
+                if (useLateralPlan) admittedKbCategoryRequested = requested;
+              }, decisionId,
+            );
+            if (effectsRequested.categoryPatch) categoryPatchResult = "acknowledged";
+          } catch (error) {
+            if (!useLateralPlan || !effectsRequested.categoryPatch) throw error;
+            // A lost receipt cannot tell us whether the patch took effect.
+            console.warn("[KB] lateral category patch unconfirmed");
+          }
+        };
         const shouldQueryKb = lateralDecision.kb === "canonical" ? canonicalKb : true;
         if (shouldQueryKb && !kbPreparationFailed) {
           try {
@@ -13751,6 +13781,7 @@ async function bodyLLM(
             effectsRequested.kb = true;
             const kb = await answerWithKnowledge({
               question: kbUserText,
+              ...(lateral ? { lateral } : {}),
               hotelId: pre.msg.hotelId,
               desiredLang: pre.lang,
               ...(conversationHistory ? { conversationHistory } : {}),
@@ -13759,16 +13790,16 @@ async function bodyLLM(
                 : {}),
             });
 
-            const cat = kb.category;
+            const cat = lateral?.question.category ?? kb.category;
             const safeCat = isSafeAutosendCategory(cat);
             const text = kb.answer?.trim();
-            kbOutcome = !kb.ok ? "rejected" : !text ? "empty" : !safeCat ? "unsafe" : "accepted";
-
-            // Usamos sólo si:
-            // - ok = true
-            // - respuesta de texto no vacía
-            // - categoría "segura" (retrieval / info hotel)
-            if (kb.ok && safeCat && text) {
+            kbOutcome = lateral ? consumeLateral(kb, lateral, pre.msg.hotelId, pre.lang)
+              : !kb.ok ? "rejected" : !text ? "empty" : !safeCat ? "unsafe" : "accepted";
+            if (!safeCat && kbOutcome === "accepted") {
+              kbOutcome = "unsafe";
+              trace.rejection_reason = "autosend_category_rejected";
+            }
+            if (kbOutcome === "accepted" && text) {
               debugLog("[KB] fastpath return", { ok: kb.ok, safeCat, hasText: Boolean(text) });
               finalText = text;
               nextCategory = cat || "retrieval_based";
@@ -13791,27 +13822,20 @@ async function bodyLLM(
                   finalText = `${String(finalText || "").trim()} ${continuation}`.trim();
                 }
               }
-              await persistCreateLateralCategoryIfNeeded(
-                pre, kbUserText, dominantTurnDomain, nextCategory, lateralDecision.categoryPatchEligible, (requestedCategory) => {
-                  markCategoryPatchRequested();
-                  if (useLateralPlan) admittedKbCategoryRequested = requestedCategory;
-                }, decisionId,
-              );
-              if (effectsRequested.categoryPatch) categoryPatchResult = "acknowledged";
+              await patchCategory(nextCategory);
 
               graphResult = {
-                ...(kb.debug || {}),
+                ...(lateral ? { lateral: kb.lateral, originalCategory: kb.category } : kb.debug || {}),
                 category: cat,
                 promptKey: kb.promptKey || null,
                 source: "knowledgeBaseAgent",
-                contentTitle: kb.contentTitle,
-                contentBody: kb.contentBody,
-                retrieved: kb.retrieved,
+                ...(!lateral ? { contentTitle: kb.contentTitle, contentBody: kb.contentBody, retrieved: kb.retrieved } : {}),
               };
 
               // Atajo: no llamamos agentGraph si el KB ya resolvió bien
               emitRoutingDecision(pre.msg, {
                 decision_layer: "bodyLLM",
+                ...resolutionLog("knowledgeBaseAgent"),
                 route_source: "knowledgeBaseAgent",
                 route_match: "safe_kb_fastpath",
                 early_return: true,
@@ -13824,26 +13848,28 @@ async function bodyLLM(
               return { finalText, nextCategory, nextSlots, needsSupervision, graphResult };
             }
           } catch (e) {
+            if (useLateralPlan && kbOutcome === "accepted") throw e;
             if (kbOutcome !== "accepted") kbOutcome = "error";
-            console.warn("[KB] answerWithKnowledge error, sigo con agentGraph:", (e as any)?.message || e);
+            if (lateral) trace.rejection_reason ??= "preparation_error";
+            else console.warn("[KB] answerWithKnowledge error:", (e as any)?.message || e);
           }
         }
 
         const useFailsafe = lateralDecision.onKbMiss === "failsafe" ||
           (canonicalCorridor && lateralDecision.onKbMiss === "canonical_failsafe");
-        if (kbOutcome !== "accepted" && useFailsafe && failsafeReply) {
+        const failsafeReply = !useFailsafe ? null : lateral
+          ? { category: lateral.question.category, text: renderLateral(lateral.question, pre.lang) }
+          : question ? buildDelegatedCreateFailsafeReply(pre.lang, question.subject) : null;
+        if (kbOutcome !== "accepted" && failsafeReply) {
           finalText = failsafeReply.text;
           nextCategory = failsafeReply.category;
           nextSlots = pre.currSlots;
           try {
-            await persistCreateLateralCategoryIfNeeded(
-              pre, kbUserText, dominantTurnDomain, nextCategory, lateralDecision.categoryPatchEligible, markCategoryPatchRequested, decisionId,
-            );
+            await patchCategory(nextCategory);
           } catch (error) {
             recordLateral("failed", nextCategory);
             throw error;
           }
-          if (effectsRequested.categoryPatch) categoryPatchResult = "acknowledged";
           graphResult = {
             ...(graphResult || {}),
             source: "create_lateral_failsafe",
@@ -13851,6 +13877,7 @@ async function bodyLLM(
           };
           emitRoutingDecision(pre.msg, {
             decision_layer: "bodyLLM",
+            ...resolutionLog("create_lateral_failsafe"),
             route_source: "create_lateral_failsafe",
             route_match: "pure_create_lateral_after_kb_miss",
             early_return: true,

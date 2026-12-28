@@ -19,7 +19,7 @@ vi.mock("@/lib/agents/auditAgent", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/agents/auditAgent")>();
   return { ...actual, runAuditAdvisory: vi.fn(actual.runAuditAdvisory) };
 });
-vi.mock("@/lib/config/hotelConfig.server", () => ({ getHotelConfig: vi.fn(async () => null) }));
+vi.mock("@/lib/config/hotelConfig.server", () => ({ getHotelConfig: vi.fn(async (hotelId: string) => ({ hotelId, amenities: { tags: ["free_wifi"] } })) }));
 vi.mock("@/lib/categories/resolveCategory", () => ({ resolveCategoryForHotel: vi.fn(async () => null) }));
 
 vi.mock("@/lib/db/messages", () => ({
@@ -35,8 +35,8 @@ vi.mock("@/lib/db/guests", () => ({
   createGuest: vi.fn(async () => {}),
   updateGuest: vi.fn(async () => {}),
 }));
-const astra = vi.hoisted(() => ({ updateOne: vi.fn(), findOne: vi.fn() }));
-vi.mock("@/lib/astra/connection", () => ({ getAstraDB: () => ({ collection: () => astra }) }));
+const astra = vi.hoisted(() => ({ open: vi.fn(), vectorFind: vi.fn(), updateOne: vi.fn(), findOne: vi.fn() }));
+vi.mock("@/lib/astra/connection", () => ({ getHotelAstraCollection: astra.open, getAstraDB: () => ({ collection: () => astra }) }));
 vi.mock("@/lib/db/convState", async importOriginal => {
   const actual = await importOriginal<typeof import("@/lib/db/convState")>();
   return {
@@ -85,7 +85,18 @@ vi.mock("@/lib/agents/stateUpdaterAgent", async importOriginal => {
     }),
   };
 });
-vi.mock("@/lib/prompts", () => ({
+const controlled = vi.hoisted(() => ({
+  classify: vi.fn(async () => ({ category: "amenities", promptKey: "amenities_list" })),
+  search: vi.fn<typeof import("@/lib/retrieval").searchFromAstra>(async () => []),
+  generate: vi.fn(async () => ({ content: "Respuesta base" })),
+}));
+vi.mock("@/lib/classifier", () => ({ classifyQuery: controlled.classify }));
+vi.mock("@/lib/retrieval", () => ({ searchFromAstra: controlled.search }));
+vi.mock("@/lib/kb/knowledgeBaseHydrator", () => ({
+  DefaultKnowledgeBaseHydrator: class { async getHydratedContent() { return { text: "" }; } },
+}));
+vi.mock("@/lib/prompts", async () => ({
+  promptMetadata: (await import("@/lib/prompts/promptMetadata")).promptMetadata,
   defaultPrompt: "{{retrieved}}",
   curatedPrompts: {},
 }));
@@ -95,7 +106,16 @@ vi.mock("@/lib/utils/debugLog", async (importOriginal) => {
   return { debugLog: vi.fn(), sanitizeForLogging };
 });
 vi.mock("@/lib/agents/knowledgeBaseAgent", () => ({
-  answerWithKnowledge: vi.fn(async ({ question }: any) => {
+  answerWithKnowledge: vi.fn(async ({ question, lateral, hotelId }: any) => {
+    if (lateral) {
+      const assessment = assessLateral(lateral, hotelId);
+      return {
+        ok: true, hotelId, lang: "es", category: "amenities", promptKey: "amenities_list", retrieved: [],
+        answer: renderLateral(lateral.question, "es", assessment),
+        lateral: { enabled: true, originalPromptKey: "amenities_list", effectiveCategory: "amenities",
+          effectivePromptKey: "amenities_list", assessment },
+      };
+    }
     const text = String(question || "").toLowerCase();
     if (/desayuno/.test(text)) {
       return { ok: true, category: "amenities_info", answer: "Hay opciones sin gluten en el desayuno.", retrieved: [] };
@@ -118,7 +138,7 @@ vi.mock("@/lib/agents/knowledgeBaseAgent", () => ({
   }),
 }));
 vi.mock("@langchain/openai", () => ({
-  ChatOpenAI: class { constructor(_c: any) {} async invoke() { return { content: "Respuesta base" }; } },
+  ChatOpenAI: class { constructor(_c: any) {} invoke = controlled.generate; },
 }));
 
 import { createHash } from "node:crypto";
@@ -128,9 +148,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readEvidence as readPrivateEvidence } from "@/lib/experimental/sinRda/spool";
 import { parseCapture } from "../../scripts/semantic-normalization-spike/sin-rda/process";
+import * as confidence from "@/lib/audit/confidence";
 import { runAuditAdvisory } from "@/lib/agents/auditAgent";
 import { debugLog } from "@/lib/utils/debugLog";
 import { agentGraph } from "@/lib/agents";
+import { assessLateral, renderLateral } from "@/lib/kb/createLateralFactualAssessment";
+import { resolveCategoryForHotel } from "@/lib/categories/resolveCategory";
+import { getHotelConfig } from "@/lib/config/hotelConfig.server";
 import { answerWithKnowledge } from "@/lib/agents/knowledgeBaseAgent";
 import { runMhFlowGraphCreateLateralPlan } from "@/lib/agents/mhFlowGraph";
 import { updateConversationState } from "@/lib/agents/stateUpdaterAgent";
@@ -174,17 +198,20 @@ function evaluateParity(handler: any, graph: any): "PARIDAD_OK" | "PARIDAD_PARCI
 
 async function runScenario(useGraph: boolean) {
   const sendReply = vi.fn(async () => {});
-  vi.stubEnv("USE_MH_FLOW_GRAPH", useGraph ? "1" : "0");
+  const handle = useGraph ? composeCreateLateralComparison({
+    correlation: { revision, turn: "offline", object: "create" },
+    plan: runMhFlowGraphCreateLateralPlan, record: vi.fn(),
+  }) : handleIncomingMessage;
   vi.stubEnv("USE_ORCHESTRATOR_AGENT", "0");
 
   currentState = null;
   const convId = `conv-exp-create-${useGraph ? "graph" : "handler"}`;
 
-  await handleIncomingMessage(
+  await handle(
     msg("quiero reservar del 1 al 5 de mayo para 2 personas", convId),
     { mode: "automatic", sendReply }
   );
-  await handleIncomingMessage(
+  await handle(
     msg("¿el wifi está incluido?", convId),
     { mode: "automatic", sendReply }
   );
@@ -193,13 +220,13 @@ async function runScenario(useGraph: boolean) {
   const lateralFallback =
     lateralDomain === "retrieval_based" || lateralDomain === "out_of_scope" || lateralDomain === "fallback";
   const lateralPure =
-    !/reserva|habitaci[oó]n|hu[eé]sped|fecha|disponibilidad|tarifa|precio|cotiz/i.test(lateralReply) &&
+    !/reserva|habitaci[oó]n|hu[eé]sped|fecha|disponibilidad|precio|cotiz/i.test(lateralReply) &&
     !/^reservation/.test(lateralDomain || "") &&
     !/^modify/.test(lateralDomain || "") &&
     lateralDomain !== "cancel_reservation";
   const lateralHasCreatePrompt = /tipo de habitaci[oó]n|cu[aá]ntos hu[eé]spedes|a nombre de/i.test(lateralReply);
 
-  await handleIncomingMessage(
+  await handle(
     msg("sí, continuar", convId),
     { mode: "automatic", sendReply }
   );
@@ -274,10 +301,11 @@ const revision = `87e88b3837b5275363e5bf7d96656cbd97aad9a0+sha256:${revisionHash
 
 type Comparison = Parameters<typeof composeCreateLateralComparison>[0];
 type Observation = Parameters<Comparison["record"]>[0];
-type Scenario = "wifi" | "throws" | "rejected" | "empty" | "unsafe" | "create" | "idle" | "complete" | "stable" | "breakfast" | "breakfastMiss" | "quoted" | "verification" | "categoryWriteError" | "categoryWriteErrorAfterApply" | "categoryWriteUncertain";
+type Scenario = "generationError" | "foreignFilter" | "noReference" | "reference" | "contingencyWriter" | "existence" | "supervised" | "wifi" | "throws" | "rejected" | "empty" | "unsafe" | "create" | "idle" | "complete" | "stable" | "breakfast" | "breakfastMiss" | "quoted" | "verification" | "categoryWriteError" | "categoryWriteErrorAfterApply" | "categoryWriteUncertain";
 
 function applyKnowledgeFixture(scenario: Scenario) {
   const kb = vi.mocked(answerWithKnowledge);
+  if (scenario === "foreignFilter") kb.mockRejectedValueOnce(new Error("create_lateral_hotel_filter_mismatch"));
   if (scenario === "throws") kb.mockRejectedValueOnce(new Error("offline KB rejection"));
   if (scenario === "rejected" || scenario === "breakfastMiss") kb.mockResolvedValueOnce({ ok: false, category: "amenities_info", answer: "" } as Awaited<ReturnType<typeof answerWithKnowledge>>);
   if (scenario === "empty") kb.mockResolvedValueOnce({ ok: true, category: "amenities_info", answer: " " } as Awaited<ReturnType<typeof answerWithKnowledge>>);
@@ -302,6 +330,12 @@ async function compareTurn(
   if (["complete", "quoted", "verification"].includes(scenario)) {
     currentState.reservationSlots.roomType = "double";
     currentState.reservationSlots.guestName = "Nombre Ejemplo";
+  }
+  if (scenario === "noReference") delete currentState.selectedReservationTarget;
+  if (scenario === "reference") {
+    currentState.selectedReservationTarget = {
+      kind: "draft", source: "active_focus", resolutionMode: "weak", resolvedAt: "2026-12-22T11:59:00.000Z",
+    };
   }
   if (scenario === "quoted") {
     const { reservationSlots } = currentState;
@@ -333,6 +367,7 @@ async function compareTurn(
     currentState.pendingAvailabilityVerification = snapshot;
   }
   const incoming = msg(
+    scenario.startsWith("categoryWrite") || scenario === "existence" || scenario === "supervised" ? "¿Ofrecen wifi?" :
     scenario === "create" ? "una habitación doble" :
       scenario === "stable" ? "¿A qué hora es el check-out?" :
         scenario === "breakfast" || scenario === "breakfastMiss" ? "¿Tienen opciones sin gluten en el desayuno?" : "¿El wifi está incluido?",
@@ -342,7 +377,7 @@ async function compareTurn(
   vi.clearAllMocks();
   categoryApplications = 0;
   applyKnowledgeFixture(scenario);
-  if (scenario === "categoryWriteError") {
+  if (scenario === "categoryWriteError" || scenario === "contingencyWriter") {
     vi.mocked(updateConversationState).mockRejectedValueOnce(new Error("offline category writer rejection"));
   }
   if (scenario === "categoryWriteErrorAfterApply") {
@@ -369,6 +404,7 @@ async function compareTurn(
     plan,
     record,
   })(message, options);
+  if (scenario === "supervised") Object.assign(options, { mode: "supervised" });
   await compare(incoming);
   const evidence = record.mock.calls.map(([observation]) => observation);
   if (point !== "canonical") expect(decideCreateLateral).toHaveBeenCalledTimes(plan.mock.calls.length);
@@ -438,8 +474,10 @@ function withoutExecutionPoint({ decision, ...effect }: Observation) {
 
 describe("create lateral plan parity offline", () => {
   it.each([
-    ["wifi", "kb", "accepted"],
+    ["wifi", "failsafe", "rejected"],
+    ["existence", "kb", "accepted"],
     ["throws", "failsafe", "error"],
+    ["foreignFilter", "failsafe", "error"],
     ["rejected", "failsafe", "rejected"],
     ["empty", "failsafe", "empty"],
     ["unsafe", "failsafe", "unsafe"],
@@ -499,10 +537,10 @@ describe("create lateral plan parity offline", () => {
     expect(graph.stateWrites).toEqual([["hotel999", "offline-conversation", { lastCategory: "amenities_info", updatedBy: "ai" }]]);
     expect(graph.directWrites).toEqual([]);
     expect(graph.after).toEqual({ ...graph.before, lastCategory: "amenities_info", updatedBy: "ai" });
-    // The mocked hotel policy supplies this fact independently of the routing rule.
+    // Intentional divergence from FIX02: neither generated prose nor free_wifi proves inclusion.
     expect(graph.reply.text).toBe(outcome === "kb"
-      ? "Sí, hay wifi incluido."
-      : "Sí, contamos con Wi-Fi en el hotel. Si querés, confirmo la red y los datos de acceso con recepción.");
+      ? "El hotel dispone de Wi-Fi."
+      : "No tengo confirmado si el Wi-Fi está incluido en tu tarifa.");
     if (scenario === "wifi") console.info("[offline create lateral]", JSON.stringify(graphEvidence[0]));
   });
 });
@@ -530,6 +568,7 @@ describe("mhFlowGraph lateral plan node", () => {
   it.each([
     [{ reservationData: { ...signals.reservationData, slot: true } }, "noSlot"],
     [{ reservationData: { ...signals.reservationData, extractedGuestName: true } }, "noExtractedGuestName"],
+    [{ reservationData: { ...signals.reservationData, orderedDates: true } }, "noOrderedDates"],
     [{ lockCompatible: true }, "noCompatibleLock"],
     [{ focus: "modify" }, "coherentFocus"],
     [{ missingField: null }, "hasMissingField"],
@@ -618,11 +657,11 @@ describe("FIX01 experimental boundary", () => {
     expect(graph.evidence[0]).toMatchObject({
       decision: { kind: "informational_lateral" },
       kb: "accepted",
-      outcome: "delegated",
+      outcome: "kb",
       effectsRequested: { kb: true, categoryPatch: true },
     });
     expect(graph.kbCalls).toHaveLength(1);
-    expect(graph.graphCalls).toBe(1);
+    expect(graph.graphCalls).toBe(0);
     expect(graph.stateWrites.filter(([, , patch]) => "lastCategory" in patch)).toHaveLength(1);
     expect(graph.routes).not.toContainEqual(expect.objectContaining({ route_source: "create_lateral_failsafe" }));
   });
@@ -642,7 +681,9 @@ describe("FIX01 experimental boundary", () => {
       outcome: "delegated",
       effectsRequested: { kb: true, categoryPatch: false },
     });
-    expect(delegated.kbCalls).toEqual(admitted.kbCalls);
+    const { lateral, ...canonical } = admitted.kbCalls[0][0];
+    expect(lateral?.question.proposition).toBe("tariff_inclusion");
+    expect(delegated.kbCalls).toEqual([[canonical]]);
     expect(delegated.graphCalls).toBe(1);
     expect(admitted.graphCalls).toBe(0);
     expect(delegated.reply.source).not.toBe("create_lateral_failsafe");
@@ -654,33 +695,34 @@ describe("FIX02 category writer cardinality", () => {
   const referencePatch = ["hotel999", "offline-conversation", { selectedReservationTarget: null, updatedBy: "ai" }];
 
   it.each([
-    ["wifi", "acknowledged", 1],
+    ["existence", "acknowledged", 1],
     ["categoryWriteError", "unconfirmed", 0],
     ["categoryWriteErrorAfterApply", "unconfirmed", 1],
     ["categoryWriteUncertain", "unconfirmed", null],
   ] as const)("%s", async (scenario, categoryPatchResult, applications) => {
+    await withRealProducer();
     const run = await compareTurn(scenario, "mhFlowGraph.plan");
-    const resolvedByKb = scenario === "wifi";
+    // Approved change: a lost receipt must not invoke agentGraph or clear a reference.
     expect(run.evidence).toHaveLength(1);
     expect(run.evidence[0]).toMatchObject({
       decision: { kind: "informational_lateral" },
       kb: "accepted",
-      outcome: resolvedByKb ? "kb" : "delegated",
+      outcome: "kb",
       categoryPatchResult,
       effectsRequested: { kb: true, categoryPatch: true },
     });
     expect(run.kbCalls).toHaveLength(1);
-    expect(run.graphCalls).toBe(resolvedByKb ? 0 : 1);
-    expect(run.stateWrites).toEqual(resolvedByKb ? [categoryPatch] : [categoryPatch, referencePatch]);
+    expect(run.graphCalls).toBe(0);
+    expect(run.stateWrites).toEqual([categoryPatch]);
     expect(run.directWrites).toEqual([]);
     expect(run.routes).not.toContainEqual(expect.objectContaining({ route_source: "create_lateral_failsafe" }));
     expect(run.messageWrites).toHaveLength(2);
     expect(run.reply).toMatchObject({
-      text: "Sí, hay wifi incluido.",
+      text: "El hotel dispone de Wi-Fi.",
       category: "amenities_info",
       status: "sent",
-      source: resolvedByKb ? "knowledgeBaseAgent" : null,
-      emitted: [["Sí, hay wifi incluido."]],
+      source: "knowledgeBaseAgent",
+      emitted: [["El hotel dispone de Wi-Fi."]],
     });
     const { lastCategory, updatedBy: _metadata, ...protectedAfter } = run.after;
     const { lastCategory: originalCategory, updatedBy: _originalMetadata, ...protectedBefore } = run.before;
@@ -689,6 +731,58 @@ describe("FIX02 category writer cardinality", () => {
       expect(run.categoryApplications).toBe(applications);
       expect(lastCategory).toBe(applications === 1 ? "amenities_info" : originalCategory);
     }
+  });
+
+  it("T28 keeps a contingency after a rejected writer", async () => {
+    const run = await compareTurn("contingencyWriter", "mhFlowGraph.plan");
+    expect(run.evidence[0]).toMatchObject({ outcome: "failsafe", kb: "rejected", categoryPatchResult: "unconfirmed" });
+    expect(run.stateWrites).toEqual([categoryPatch]);
+    expect(run.graphCalls).toBe(0);
+    expect(run.after).toEqual(run.before);
+    expect(run.reply.emitted).toEqual([["No tengo confirmado si el Wi-Fi está incluido en tu tarifa."]]);
+  });
+
+  it("T21 preserves an active reference and its absence", async () => {
+    for (const scenario of ["reference", "noReference", "wifi"] as const) {
+      const run = await compareTurn(scenario, "mhFlowGraph.plan");
+      expect(run.evidence[0].decision.kind).toBe("informational_lateral");
+      if (scenario === "noReference") expect(run.before).not.toHaveProperty("selectedReservationTarget");
+      if (scenario === "wifi") expect(run.before.selectedReservationTarget).toBeNull();
+      if (scenario === "reference") expect(run.before.selectedReservationTarget.kind).toBe("draft");
+      expect(run.after).toStrictEqual({ ...run.before, lastCategory: "amenities_info", updatedBy: "ai" });
+    }
+  });
+
+  it("T22 resumes the original room type field", async () => {
+    const run = await compareTurn("wifi", "mhFlowGraph.plan");
+    expect(run.before.reservationSlots.roomType).toBeFalsy();
+    const sendReply = vi.fn(async () => {});
+    await handleIncomingMessage(msg("una habitación doble", "offline-conversation"), { mode: "automatic", sendReply });
+    expect(currentState.reservationSlots.roomType).toBeTruthy();
+    expect(currentState.reservationSlots.checkIn).toBe(run.before.reservationSlots.checkIn);
+    expect(lastReply(sendReply)).toMatch(/nombre/i);
+  });
+
+  it("T23 leaves a mixed room update to canonical Create", async () => {
+    await compareTurn("wifi", "mhFlowGraph.plan");
+    vi.clearAllMocks();
+    const sendReply = vi.fn(async () => {});
+    await handleIncomingMessage(msg("una habitación doble, ¿el wifi está incluido?", "offline-conversation"),
+      { mode: "automatic", sendReply });
+    expect(vi.mocked(decideCreateLateral).mock.results.some(r => r.value.kind === "informational_lateral")).toBe(false);
+    expect(vi.mocked(answerWithKnowledge).mock.calls.some(([args]) => args.lateral)).toBe(false);
+    expect(currentState.reservationSlots.roomType).toBeTruthy();
+  });
+
+  it("T34 applies the central supervised mode decision", async () => {
+    vi.stubEnv("USE_PRE_POS_PIPELINE", "1");
+    await withRealProducer();
+    const low = vi.spyOn(confidence, "intentConfidenceByRules").mockReturnValue(0);
+    const run = await compareTurn("supervised", "mhFlowGraph.plan").finally(() => low.mockRestore());
+    expect(run.evidence[0].kb).toBe("accepted");
+    expect(run.reply.status).toBe("pending");
+    expect(run.reply.text).toBe("El hotel dispone de Wi-Fi.");
+    expect(run.reply.emitted).toEqual([[expect.stringMatching(/consulta está siendo revisada/i)]]);
   });
 
   it("preserves canonical category writes when the decision delegates", async () => {
@@ -764,9 +858,9 @@ describe("server-selected Web turn", () => {
     },
   );
 
-  it.each(["wifi", "throws", "breakfastMiss", "categoryWriteError", "categoryWriteErrorAfterApply"] as const)(
+  it.each(["wifi", "throws", "breakfastMiss", "categoryWriteError", "categoryWriteErrorAfterApply", "contingencyLostReceipt"] as const)(
     "observes the real writer without changing Web effects for %s", async scenario => {
-      const draftTurn = authorizeTurn("¿El wifi está incluido?");
+      const draftTurn = authorizeTurn("¿Ofrecen wifi?");
       const options = { mode: "automatic" as const, sendReply: vi.fn(async () => {}) };
       await handleIncomingMessage(msg("quiero reservar del 1 al 5 de mayo de 2027 para 2 personas", draftTurn.conversationId), options);
       const draft = { ...structuredClone(currentState), updatedAt: "2026-12-22T11:59:59.000Z",
@@ -775,14 +869,15 @@ describe("server-selected Web turn", () => {
       };
       const directory = await mkdtemp(join(tmpdir(), "sin-rda-lateral-"));
       const beforeWrite = scenario === "categoryWriteError";
-      const afterWrite = scenario === "categoryWriteErrorAfterApply";
-      const delegated = scenario === "breakfastMiss" || beforeWrite || afterWrite;
+      const contingencyLost = scenario === "contingencyLostReceipt";
+      const afterWrite = scenario === "categoryWriteErrorAfterApply" || contingencyLost;
+      const delegated = scenario === "breakfastMiss";
 
       async function run(enabled: boolean) {
         currentState = structuredClone(draft);
         vi.clearAllMocks();
         const incoming = authorizeTurn(scenario === "breakfastMiss"
-          ? "¿Tienen opciones sin gluten en el desayuno?" : "¿El wifi está incluido?");
+          ? "¿Tienen opciones sin gluten en el desayuno?" : contingencyLost ? "¿El wifi está incluido?" : "¿Ofrecen wifi?");
         selectObserver(incoming, directory, enabled);
         applyKnowledgeFixture(beforeWrite || afterWrite ? "wifi" : scenario);
         useRealWriter = true;
@@ -799,6 +894,19 @@ describe("server-selected Web turn", () => {
         }
         await handleIncomingMessage(incoming, options);
         const outbound = vi.mocked(saveChannelMessageToAstra).mock.calls.filter(([entry]) => entry.role === "ai");
+        if (contingencyLost) {
+          const text = "No tengo confirmado si el Wi-Fi está incluido en tu tarifa.";
+          expect(answerWithKnowledge).toHaveBeenCalledTimes(1);
+          expect(updateConversationState).toHaveBeenCalledTimes(1);
+          expect(astra.updateOne).toHaveBeenCalledTimes(1);
+          expect(currentState.lastCategory).toBe("amenities_info");
+          expect(draft.lastCategory).not.toBe("amenities_info");
+          expect(agentGraph.invoke).not.toHaveBeenCalled();
+          expect(outbound.map(([entry]) => [entry.content, entry.status])).toEqual([[text, "sent"]]);
+          expect(options.sendReply).toHaveBeenCalledExactlyOnceWith(text);
+          const { updatedAt, updatedBy, lastCategory, ...protectedDraft } = draft;
+          expect(currentState).toMatchObject(protectedDraft);
+        }
         return {
           kb: structuredClone(vi.mocked(answerWithKnowledge).mock.calls),
           writes: structuredClone(astra.updateOne.mock.calls),
@@ -821,7 +929,8 @@ describe("server-selected Web turn", () => {
         expect(plan.fields).toMatchObject({ author: "mhFlowGraph.plan" });
         expect(outcome.fields).toMatchObject({
           decisionId: plan.id,
-          outcome: delegated ? "delegated" : scenario === "throws" ? "failsafe" : "kb",
+          outcome: delegated ? "delegated" : scenario === "throws" || contingencyLost ? "failsafe" : "kb",
+          ...(contingencyLost ? { kb: "rejected", categoryRequested: true, patchResult: "unconfirmed" } : {}),
         });
         const requests = capture.events.filter(event => event.event === "state-request" && event.point === "upsertConvState" &&
           "lateral" in event.fields && (event.fields.lateral as { decisionId?: string }).decisionId === plan.id);
@@ -845,7 +954,7 @@ describe("server-selected Web turn", () => {
   );
 
   it("runs the canonical turn once when the experimental module import rejects", async () => {
-    const incoming = authorizeTurn("¿El wifi está incluido?");
+    const incoming = authorizeTurn("¿Ofrecen wifi?");
     const sendReply = vi.fn(async () => {});
     const options = { mode: "automatic" as const, sendReply };
     vi.stubEnv("LAB_CREATE_LATERAL_ENABLED", "0");
@@ -865,7 +974,7 @@ describe("server-selected Web turn", () => {
       expect(saveChannelMessageToAstra).toHaveBeenCalledTimes(2);
       const [[inbound], [outbound]] = vi.mocked(saveChannelMessageToAstra).mock.calls;
       expect(inbound.messageId).toBe(incoming.messageId);
-      expect(outbound).toMatchObject({ role: "ai", content: "Sí, hay wifi incluido.", status: "sent" });
+      expect(outbound).toMatchObject({ role: "ai", content: "El hotel dispone de Wi-Fi.", status: "sent" });
       expect(sendReply).toHaveBeenCalledExactlyOnceWith(outbound.content);
       const { messageId: _outboundId, ...persistedReply } = outbound;
       return {
@@ -920,8 +1029,29 @@ describe("server-selected Web turn", () => {
     }
   });
 
-  it("claims the identity at the decision boundary and deduplicates concurrent replays", async () => {
+  it("T29 claims an active Create once across two handler invocations", async () => {
     const incoming = authorizeTurn("¿El wifi está incluido?");
+    const options = { mode: "automatic" as const, sendReply: vi.fn(async () => {}) };
+    await handleIncomingMessage(msg("quiero reservar del 1 al 5 de mayo de 2027 para 2 personas", incoming.conversationId), options);
+    const draft = structuredClone(currentState);
+    vi.clearAllMocks();
+    const log = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      await Promise.all([handleIncomingMessage({ ...incoming }, options), handleIncomingMessage({ ...incoming }, options)]);
+      expect(graphEvaluations()).toHaveLength(1);
+      expect(readEvidence(log.mock.calls)).toMatchObject({ outcome: "failsafe", categoryPatchResult: "acknowledged" });
+      // Web ingress owns durable deduplication. Direct handler invocations still execute individually.
+      expect(answerWithKnowledge).toHaveBeenCalledTimes(2);
+      expect(updateConversationState).toHaveBeenCalledTimes(2);
+      expect(options.sendReply).toHaveBeenCalledTimes(2);
+      expect(currentState).toStrictEqual({ ...draft, lastCategory: "amenities_info", updatedBy: "ai" });
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("claims the identity at the decision boundary and deduplicates concurrent replays", async () => {
+    const incoming = authorizeTurn("¿Ofrecen wifi?");
     const options = { mode: "automatic" as const, sendReply: vi.fn(async () => {}) };
     const directory = await mkdtemp(join(tmpdir(), "sin-rda-lateral-replay-"));
     selectObserver(incoming, directory);
@@ -953,7 +1083,7 @@ describe("server-selected Web turn", () => {
   });
 
   it("recovers the complete nested decision from a single JSON log line", async () => {
-    const incoming = authorizeTurn("¿El wifi está incluido?");
+    const incoming = authorizeTurn("¿Ofrecen wifi?");
     const options = { mode: "automatic" as const, sendReply: vi.fn(async () => {}) };
     await handleIncomingMessage(msg("quiero reservar del 1 al 5 de mayo de 2027 para 2 personas", incoming.conversationId), options);
     vi.clearAllMocks();
@@ -995,7 +1125,7 @@ describe("server-selected Web turn", () => {
   it.each(["wifi", "throws", "categoryWriteError", "categoryWriteErrorAfterApply"] as const)(
     "preserves the selected Create turn and reports observed effects for %s", async (scenario) => {
       const options = { mode: "automatic" as const, sendReply: vi.fn(async () => {}) };
-      const incoming = authorizeTurn("¿El wifi está incluido?");
+      const incoming = authorizeTurn("¿Ofrecen wifi?");
       await handleIncomingMessage(msg("quiero reservar del 1 al 5 de mayo de 2027 para 2 personas", incoming.conversationId), options);
       const slots = structuredClone(currentState.reservationSlots);
       vi.clearAllMocks();
@@ -1017,7 +1147,7 @@ describe("server-selected Web turn", () => {
         expect(decideCreateLateral).toHaveBeenCalledTimes(1);
         expect(log).toHaveBeenCalledTimes(1);
         expect(readEvidence(log.mock.calls)).toMatchObject({
-          outcome: failed ? "delegated" : scenario === "throws" ? "failsafe" : "kb",
+          outcome: scenario === "throws" ? "failsafe" : "kb",
           effectsRequested: { kb: true, categoryPatch: true },
           categoryPatchResult: failed ? "unconfirmed" : "acknowledged",
         });
@@ -1035,4 +1165,146 @@ describe("server-selected Web turn", () => {
       }
     },
   );
+});
+
+async function withRealProducer(enabled = true) {
+  const real = await vi.importActual<typeof import("@/lib/agents/knowledgeBaseAgent")>("@/lib/agents/knowledgeBaseAgent");
+  vi.mocked(answerWithKnowledge).mockImplementationOnce(args => {
+    vi.mocked(resolveCategoryForHotel).mockResolvedValueOnce({
+      hotelId: "hotel999", categoryId: "amenities/amenities_list", enabled, lang: "es",
+      router: { category: "amenities", promptKey: "amenities_list" }, retriever: { topK: 6, filters: {} },
+    });
+    return real.answerWithKnowledge(args);
+  });
+}
+
+it.each(["retrieval_error", "retrieval_scope_mismatch", "generation_error"])(
+  "F03-26/47 neutral handler on %s", async reason => {
+    await withRealProducer();
+    const generation = reason === "generation_error";
+    const error = reason === "retrieval_scope_mismatch" ? "create_lateral_hotel_filter_mismatch" : "offline-private";
+    (generation ? controlled.generate : controlled.search).mockRejectedValueOnce(new Error(error));
+    const run = await compareTurn(generation ? "generationError" : "existence", "handler.inlineKb");
+    expect(run.evidence[0]).toMatchObject({ kb: "error", outcome: "failsafe" });
+    expect(run.reply.text).toBe(generation ? "No tengo confirmado si el Wi-Fi está incluido en tu tarifa."
+      : "No tengo confirmado si el hotel dispone de Wi-Fi.");
+    expect(run.graphCalls).toBe(0);
+    expect(controlled.search).toHaveBeenCalledTimes(1);
+    expect(controlled.generate).toHaveBeenCalledTimes(generation ? 1 : 0);
+    expect(run.routes).toContainEqual(expect.objectContaining({ lateral_resolution: expect.objectContaining({
+      rejection_reason: reason, consumer_outcome: "error", final_source: "create_lateral_failsafe",
+      retrieval_scope_verified: generation, generation_invoked: generation,
+    }) }));
+    expect(JSON.stringify(run.routes)).not.toContain("offline-private");
+  },
+);
+
+it.each([
+  ["F03-38", { tags: ["wifi"] }, "confirmed_positive", "El hotel dispone de Wi-Fi."],
+  ["F03-39", { notes: "No hay Wi-Fi." }, "confirmed_negative", "El hotel no dispone de Wi-Fi."],
+  ["F03-40", {}, "unknown", "No tengo confirmado si el hotel dispone de Wi-Fi."],
+] as const)("%s C1/T1 real producer parity F03-41/42/46/47", async (_, amenities, status, text) => {
+  const config = vi.mocked(getHotelConfig);
+  const previous = config.getMockImplementation()!;
+  config.mockImplementation(async hotelId => ({ hotelId, amenities } as Awaited<ReturnType<typeof getHotelConfig>>));
+  try {
+    const unknown = status === "unknown";
+    const runs = [];
+    for (const point of ["handler.inlineKb", "mhFlowGraph.plan"] as const) {
+      await withRealProducer();
+      const run = await compareTurn("existence", point);
+      expect(run.kbCalls).toHaveLength(1);
+      expect(run.kbCalls[0][0].question).toBe("¿Ofrecen wifi?");
+      expect(run.evidence[0].decision).toMatchObject({ kind: "informational_lateral",
+        question: { subject: "wifi", proposition: "existence" },
+        evidence: { derivedInputs: { focus: "create", missingField: "roomType" } } });
+      expect(run.reply).toEqual({ text, category: "amenities_info", source: unknown ? "create_lateral_failsafe" : "knowledgeBaseAgent",
+        status: "sent", emitted: [[text]] });
+      expect(run.graphCalls).toBe(0);
+      expect(run.stateWrites).toEqual([["hotel999", "offline-conversation", { lastCategory: "amenities_info", updatedBy: "ai" }]]);
+      expect(run.directWrites).toEqual([]);
+      expect(run.after).toStrictEqual({ ...run.before, lastCategory: "amenities_info", updatedBy: "ai" });
+      expect(controlled.search).toHaveBeenCalledTimes(1);
+      expect(controlled.generate).toHaveBeenCalledTimes(unknown ? 1 : 0);
+      expect(controlled.classify).toHaveBeenCalledTimes(unknown ? 1 : 0);
+      expect(run.routes).toContainEqual(expect.objectContaining({ lateral_resolution: expect.objectContaining({
+        route_origin: unknown ? "classifier" : "deterministic_lateral", classifier_invoked: unknown,
+        classified_category: unknown ? "amenities" : null, classified_promptKey: unknown ? "amenities_list" : null,
+        requested_category: "amenities", requested_promptKey: "amenities_list",
+        effective_category: "amenities", effective_promptKey: "amenities_list",
+        generation_invoked: unknown, tenant_match: true, language_match: true, retrieval_scope_verified: true,
+        route_enabled: true, factual_status: status, factual_source: unknown ? "none" : "hotel_config",
+        rejection_reason: unknown ? "factual_unknown" : null, consumer_outcome: unknown ? "rejected" : "accepted",
+        final_source: run.reply.source,
+      }) }));
+      runs.push({ reply: run.reply, writes: run.stateWrites, after: run.after, routes: run.routes });
+      const sendReply = vi.fn(async () => {});
+      await handleIncomingMessage(msg("una habitación doble", "offline-conversation"), { mode: "automatic", sendReply });
+      expect(currentState.reservationSlots.roomType).toBeTruthy();
+      expect(lastReply(sendReply)).toMatch(/nombre/i);
+    }
+    expect(runs[0]).toEqual(runs[1]);
+  } finally {
+    config.mockImplementation(previous);
+  }
+});
+
+it("F03-47 records policy rejection without reusing a positive fact", async () => {
+  await withRealProducer(false);
+  const run = await compareTurn("existence", "handler.inlineKb");
+  expect(run.reply.text).toBe("No tengo confirmado si el hotel dispone de Wi-Fi.");
+  expect(run.graphCalls).toBe(0);
+  expect(controlled.search).not.toHaveBeenCalled();
+  expect(run.routes).toContainEqual(expect.objectContaining({ lateral_resolution: expect.objectContaining({
+    route_origin: "deterministic_lateral", route_enabled: false, factual_status: "confirmed_positive",
+    rejection_reason: "route_disabled", consumer_outcome: "unsafe", final_source: "create_lateral_failsafe",
+  }) }));
+});
+
+it.each([
+  ["F04-01", { registry: { categoryId: "amenities/amenities_list", enabled: false } }, "route_disabled"],
+  ["F04-02", { override: { categoryId: "amenities/amenities_list", hotelId: "hotel999", enabled: false } }, "route_disabled"],
+  ["F04-03", { override: { categoryId: "amenities/amenities_list", hotelId: "other" } }, "tenant_mismatch"],
+  ["F04-04", { router: { category: "amenities", promptKey: "parking" } }, "redirect_rejected"],
+  ["F04-05", { lang: "en" }, "language_mismatch"],
+  ["F04-06", { retriever: { filters: { targetLang: "en" }, topK: 6 } }, "retrieval_scope_mismatch"],
+  ["F04-38", {}, null],
+] as const)("%s real retrieval Handler/Graph parity", async (_, patch, reason) => {
+  const { searchFromAstra } = await vi.importActual<typeof import("@/lib/retrieval")>("@/lib/retrieval");
+  astra.open.mockResolvedValue({ find: astra.vectorFind });
+  astra.vectorFind.mockReturnValue({ toArray: async () => [] });
+  const runs = [];
+  for (const point of ["handler.inlineKb", "mhFlowGraph.plan"] as const) {
+    await withRealProducer();
+    controlled.search.mockImplementationOnce((...args) => {
+      vi.mocked(resolveCategoryForHotel).mockResolvedValueOnce({
+        hotelId: "hotel999", categoryId: "amenities/amenities_list", enabled: true, lang: "es",
+        router: { category: "amenities", promptKey: "amenities_list" }, retriever: { topK: 6, filters: {} },
+        ...patch,
+      });
+      return searchFromAstra(...args);
+    });
+    const run = await compareTurn("existence", point);
+    const text = reason ? "No tengo confirmado si el hotel dispone de Wi-Fi." : "El hotel dispone de Wi-Fi.";
+    expect(run.reply).toEqual({ text, category: "amenities_info", status: "sent", emitted: [[text]],
+      source: reason ? "create_lateral_failsafe" : "knowledgeBaseAgent" });
+    expect(run.routes).toContainEqual(expect.objectContaining({ lateral_resolution: expect.objectContaining({
+      rejection_reason: reason, retrieval_scope_verified: !reason, consumer_outcome: reason ? "error" : "accepted",
+      generation_invoked: false, classifier_invoked: false, route_enabled: true,
+    }) }));
+    expect(run.kbCalls).toHaveLength(1);
+    expect(controlled.search).toHaveBeenCalledTimes(1);
+    expect(astra.open).toHaveBeenCalledTimes(reason ? 0 : 1);
+    expect(astra.vectorFind).toHaveBeenCalledTimes(reason ? 0 : 1);
+    expect(run.graphCalls).toBe(0);
+    expect(run.directWrites).toEqual([]);
+    expect(run.stateWrites).toEqual([["hotel999", "offline-conversation", { lastCategory: "amenities_info", updatedBy: "ai" }]]);
+    expect(run.after).toStrictEqual({ ...run.before, lastCategory: "amenities_info", updatedBy: "ai" });
+    runs.push({ reply: run.reply, after: run.after, routes: run.routes });
+    const sendReply = vi.fn(async () => {});
+    await handleIncomingMessage(msg("una habitación doble", "offline-conversation"), { mode: "automatic", sendReply });
+    expect(currentState.reservationSlots.roomType).toBeTruthy();
+    expect(lastReply(sendReply)).toMatch(/nombre/i);
+  }
+  expect(runs[0]).toEqual(runs[1]);
 });
