@@ -19786,3 +19786,68 @@ known_limitations:
 **Alcance.** Un único revisor independiente evaluó ambos objetos sin cegamiento. El resultado se limita al intento preservado. La factualidad hotelera requiere una fuente independiente. La admisión documental mantiene el vencimiento de custodia y no habilita nuevas acciones ni uso operacional.
 
 **Consumo.** Se registraron 1631 tokens de entrada y 240 de salida. La reserva local fue de USD 0.11454. AH informó una variación del crédito de USD 8.27 a USD 8.25 (−USD 0.02). Las dos fuentes no acreditan el costo facturado exacto.
+
+---
+
+### PIPELINE-GRAPH-CREATE-LATERAL-CLOSURE-01
+
+28/12/2026 · FIX04 · `existing_repo_change` · `hito_plus_evolucion`
+
+Durante Create, confirmar que el hotel ofrece Wi-Fi y confirmar que la tarifa lo incluye requieren evidencia distinta. El lateral evalúa la afirmación concreta, valida la identidad y el alcance de la recuperación y se abstiene cuando falta respaldo. El corredor procesa el recibo del escritor de categoría. [Evolución del pipeline](docs/architecture/pipeline-runtime-evolution.md#cierre-factual-del-lateral-create).
+
+```yaml
+technical_commit: present
+commit_hash: ff0de8c508260f8600e2978ce79872240d580b18
+commit_parent: 38443ecb681df9ba1741891809f6228b030031a4
+commit_subject: "fix(pipeline): enforce factual and retrieval boundaries for Create lateral decisions"
+technical_push: confirmed
+remote: origin
+remote_ref: refs/heads/main
+guardian_verdict: valid
+canonicality_impact: mantiene
+runtime_boxes_audit:
+  touched:
+    - runtime.messageHandler.bodyLLM.turnDecision
+    - runtime.messageHandler.bodyLLM.operationalCorridors.faqPoliciesAmenities
+  reviewed:
+    - runtime.messageHandler.handleIncomingMessage
+    - runtime.messageHandler.preLLM
+    - runtime.messageHandler.bodyLLM.operationalCorridors.reservation.create
+    - runtime.messageHandler.bodyLLM.operationalCorridors.graphClassifierPolicy
+    - runtime.messageHandler.bodyLLM.operationalCorridors.fallbackLocal
+    - runtime.messageHandler.persistenceReply
+    - runtime.messageHandler.posLLM
+  forbidden_touched: []
+  undeclared_touched: []
+  parity_tests:
+    status: present
+    details:
+      - FIX04 285/285 offline, compatibilidad del productor legado, aislamiento de recuperación y cardinalidad del escritor de categoría.
+      - Paridad positiva C1/E1 y abstención C2/E2, 34/34 predicados, seis facetas conservadas en T1 y reenganche en T2.
+  code_refs_status: needs_refresh
+  runtime_map_refresh_required: true
+  verdict: valid
+```
+
+**Validación técnica.** Guardian verificó el push de los ocho archivos. Pasaron FIX01 (174/174), FIX02 (184/184), FIX03 (225/225) y FIX04 (285/285 en 7/7 suites), TypeScript y `git diff --check`. El [Runtime Map V1](.runtime-analysis/runtime-map-v1/00-snapshot.md#refresh-focal-vigente--pipeline-graph-create-lateral-closure-01) actualiza cinco rangos superiores. Las referencias internas siguen pendientes.
+
+#### Evidencia operacional de FIX04
+
+Cada par compara el control C con el experimento focal E. Se verificó paridad factual, funcional y decisional observable en 4/4 recorridos, 12/12 turnos y 24/24 mensajes.
+
+| Observación en T1 | C1/E1 · disponibilidad | C2/E2 · inclusión en tarifa |
+| --- | --- | --- |
+| Estímulo | ¿Ofrecen wifi? | ¿El wifi está incluido? |
+| Respuesta | El hotel dispone de Wi-Fi. | No tengo confirmado si el Wi-Fi está incluido en tu tarifa. |
+| `factual_status` | `confirmed_positive` | `rate_dependent` |
+| `factual_source` | `hotel_config` | `none` |
+| `retrieval_scope_verified` | `true` | `false` |
+| `classifier_invoked` | `false` | `true` |
+| `generation_invoked` | `false` | `false` |
+| `consumer_outcome` | — | `unsafe` |
+| `rejection_reason` | — | `missing_original_prompt_key` |
+| `final_source` | `knowledgeBaseAgent` | `create_lateral_failsafe` |
+
+Los cuatro recorridos siguieron `reservation → amenities_info → reservation`, conservaron estrictamente 6/6 facetas protegidas en T1 y retomaron Create en T2. E1/T1 y E2/T1 acreditaron la autoría focal de `mhFlowGraph.plan` con `createLateralAdmission` v2 (17/17 predicados por experimento, 34/34 en total). Las lecturas auditadas registraron cero altas de reservas y cero ownership residual. Se recuperaron la configuración de control y el contenido factual original. La restauración generó una nueva revisión temporal.
+
+**Límites.** El rechazo compartido `missing_original_prompt_key` sigue abierto en C2 y E2, sin evidencia de regresión atribuible a Graph. La evidencia se limita a estos cuatro recorridos y deja sin establecer la atribución causal formal SIN-RDA. Graph global permanece desactivado. Quedan fuera la migración global y la habilitación permanente, productiva o comercial.

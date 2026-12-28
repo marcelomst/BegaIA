@@ -2,7 +2,54 @@
 
 # Runtime Map V1 — Snapshot
 
-## Refresh focal vigente — EXP-SIN-RDA-TURN-LIFECYCLE-01
+## Refresh focal vigente — PIPELINE-GRAPH-CREATE-LATERAL-CLOSURE-01
+
+```yaml
+hito_id: PIPELINE-GRAPH-CREATE-LATERAL-CLOSURE-01
+commit_base: ff0de8c508260f8600e2978ce79872240d580b18
+technical_push: confirmed
+previous_snapshot_commit: 84fa344707dfb6108503e007ffe948400f1dc8b5
+messageHandler_lines: 16202
+previous_messageHandler_lines: 16175
+scanned_file: lib/handlers/messageHandler.ts
+top_level_code_refs_status: fresh
+internal_code_refs_status: needs_refresh
+global_freshness_claim_allowed: false
+functions:
+  preLLM: L6312-L6525
+  bodyLLM: L7818-L15104
+  posLLM: L15599-L15640
+  handleIncomingMessage: L15652-L15654
+  handleIncomingMessageWithPlanner: L15702-L16202
+runtime_boxes_audit:
+  touched:
+    - runtime.messageHandler.bodyLLM.turnDecision
+    - runtime.messageHandler.bodyLLM.operationalCorridors.faqPoliciesAmenities
+  reviewed:
+    - runtime.messageHandler.handleIncomingMessage
+    - runtime.messageHandler.preLLM
+    - runtime.messageHandler.bodyLLM.operationalCorridors.reservation.create
+    - runtime.messageHandler.bodyLLM.operationalCorridors.graphClassifierPolicy
+    - runtime.messageHandler.bodyLLM.operationalCorridors.fallbackLocal
+    - runtime.messageHandler.persistenceReply
+    - runtime.messageHandler.posLLM
+  forbidden_touched: []
+  undeclared_touched: []
+  parity_tests:
+    status: present
+    details:
+      - FIX04 285/285 offline, compatibilidad del productor legado, aislamiento de recuperación y cardinalidad del escritor de categoría.
+      - Paridad positiva C1/E1 y abstención C2/E2, 34/34 predicados, seis facetas conservadas en T1 y reenganche en T2.
+  code_refs_status: needs_refresh
+  runtime_map_refresh_required: true
+  verdict: valid
+```
+
+Guardian recalculó cinco rangos superiores. El archivo creció 27 líneas. Las referencias internas permanecen en `needs_refresh`.
+
+<a id="refresh-focal-vigente--exp-sin-rda-turn-lifecycle-01"></a>
+
+## Refresh focal histórico — EXP-SIN-RDA-TURN-LIFECYCLE-01
 
 ```yaml
 hito_id: EXP-SIN-RDA-TURN-LIFECYCLE-01

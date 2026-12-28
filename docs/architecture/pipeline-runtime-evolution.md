@@ -96,7 +96,15 @@ Esta decisión reconoce explícitamente el centro de gravedad actual del sistema
 
 FIX02 registra una sola solicitud del patch de categoría si el escritor falla en el lateral admitido con KB aceptada. Conserva la llamada histórica a `agentGraph` y permite el patch distinto de referencia. Un rechazo del escritor deja el resultado `unconfirmed`, incluso si se observa que el patch llegó a aplicarse.
 
-El alcance acreditado es offline y experimental. La alternativa A acredita conservación offline con el veredicto RDA fuera del criterio de aceptación. La migración operacional requiere autorización. [Registro del hito](../../hito_mcp.md#pipeline-graph-create-lateral-01).
+El alcance acreditado en FIX02 fue offline y experimental. La alternativa A acredita conservación offline con el veredicto RDA fuera del criterio de aceptación. La migración operacional requiere autorización. [Registro del hito](../../hito_mcp.md#pipeline-graph-create-lateral-01).
+
+### Cierre factual del lateral Create
+
+En [FIX04](../../hito_mcp.md#pipeline-graph-create-lateral-closure-01) (`ff0de8c508260f8600e2978ce79872240d580b18`), las dos cajas impactadas son `turnDecision` y `faqPoliciesAmenities`. La admisión de una consulta lateral mantiene pendiente Create. Para responder, el corredor evalúa la afirmación concreta y verifica identidad y alcance de recuperación. La configuración hotelera puede confirmar disponibilidad de Wi-Fi. Si la inclusión depende de la tarifa y falta evidencia, el lateral se abstiene mediante `create_lateral_failsafe`.
+
+`messageHandler` conserva la autoridad sobre los efectos. Se mantienen la semántica de `reservation.create` y la política global de `graphClassifierPolicy`. En `persistenceReply`, el escritor `persistCreateLateralCategoryIfNeeded` permanece idéntico byte a byte al baseline. El corredor informativo lateral trata el recibo de esa escritura.
+
+En los dos experimentos, el plan decidió la admisión en T1. Ambos reprodujeron los resultados de sus controles y retomaron Create en T2. El rechazo compartido `missing_original_prompt_key` sigue abierto. La paridad observada en los cuatro recorridos deja pendiente la atribución causal formal SIN-RDA. Graph global sigue desactivado.
 
 ## Conclusión
 

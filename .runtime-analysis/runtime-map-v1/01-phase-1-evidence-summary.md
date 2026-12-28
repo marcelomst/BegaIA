@@ -15,7 +15,32 @@ Su objetivo es consolidar la evidencia actual del runtime para que los niveles p
 
 ---
 
-## Refresh focal vigente — EXP-SIN-RDA-TURN-LIFECYCLE-01
+## Refresh focal vigente — PIPELINE-GRAPH-CREATE-LATERAL-CLOSURE-01
+
+```yaml
+hito_id: PIPELINE-GRAPH-CREATE-LATERAL-CLOSURE-01
+commit_base: ff0de8c508260f8600e2978ce79872240d580b18
+technical_push: confirmed
+previous_snapshot_commit: 84fa344707dfb6108503e007ffe948400f1dc8b5
+messageHandler_lines: 16202
+previous_messageHandler_lines: 16175
+scanned_file: lib/handlers/messageHandler.ts
+top_level_code_refs_status: fresh
+internal_code_refs_status: needs_refresh
+global_freshness_claim_allowed: false
+functions:
+  preLLM: L6312-L6525
+  bodyLLM: L7818-L15104
+  posLLM: L15599-L15640
+  handleIncomingMessage: L15652-L15654
+  handleIncomingMessageWithPlanner: L15702-L16202
+```
+
+FIX04 pasó 285/285 pruebas en siete suites y TypeScript. Los cuatro recorridos acreditaron paridad positiva y de abstención, conservación de seis facetas en T1 y reenganche en T2. Los experimentos cumplieron 34/34 predicados. [Auditoría de cajas](00-snapshot.md#refresh-focal-vigente--pipeline-graph-create-lateral-closure-01).
+
+<a id="refresh-focal-vigente--exp-sin-rda-turn-lifecycle-01"></a>
+
+## Refresh focal histórico — EXP-SIN-RDA-TURN-LIFECYCLE-01
 
 ```yaml
 hito_id: EXP-SIN-RDA-TURN-LIFECYCLE-01
