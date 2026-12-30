@@ -1,5 +1,7 @@
 // Path: /test/unit/demoAstraBaseline.spec.ts
 
+import { statSync } from "node:fs";
+import { canonicalizeRoomType, maxGuestsForRoomType } from "@/lib/schemas/reservation";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEMO_CHANNEL_MANAGER_RESERVATIONS_SCHEMA } from "@/lib/db/demoChannelManagerReservations";
 import {
@@ -21,7 +23,11 @@ import type {
   SeedDocument,
 } from "@/lib/demoAstraBaseline/contract";
 import {
+  buildBaselineControlDocument,
   canonicalJson,
+  sha256Text,
+  SYNTHETIC_HOTEL_CONFIG,
+  SYNTHETIC_HOTEL_CONFIG_SHA256,
   DEMO_ASTRA_APPLY_CONFIRMATION,
   DEMO_ASTRA_OBJECTS,
 } from "@/lib/demoAstraBaseline/manifest";
@@ -222,6 +228,25 @@ describe("Demo Astra baseline contract", () => {
     (configWithEmail.value.channelConfigs as Record<string, unknown>).email = { enabled: true };
     expect(() => assertSyntheticSeedSafe(withEmail))
       .toThrowError(expect.objectContaining({ code: "SYNTHETIC_SEED_NOT_WEB_ONLY" }));
+  });
+
+  it("preserva los identificadores de la demo, las imágenes y el hash del seed de hotel999", async () => {
+    const seed = await loadSeedDocuments(expectedFingerprint);
+    const hotel = seed.find(doc => doc.objectName === "hotel_config")!.value;
+    expect(hotel).toEqual(SYNTHETIC_HOTEL_CONFIG);
+    expect(sha256Text(canonicalJson(hotel))).toBe(SYNTHETIC_HOTEL_CONFIG_SHA256);
+    expect(buildBaselineControlDocument(expectedFingerprint).sourceHashes.hotel_config).toBe(SYNTHETIC_HOTEL_CONFIG_SHA256);
+
+    const { rooms, schedules } = SYNTHETIC_HOTEL_CONFIG;
+    expect(schedules.checkIn).toBe("15:00");
+    expect(rooms.map(room => room.name)).toEqual(["single", "double", "twin", "triple"]);
+    expect(["Single Standard", "Doble", "Twin", "Triple"].map(canonicalizeRoomType)).toEqual(rooms.map(room => room.name));
+    expect(rooms[2]).toMatchObject({ beds: "2 camas individuales", images: ["/hotel999/rooms/twin/twin.jpg"] });
+    for (const room of rooms) {
+      expect(room.capacity).toBe(maxGuestsForRoomType(room.name));
+      expect(room.images[0]).toMatch(/^\/hotel999\/rooms\//);
+      expect(statSync("public" + room.images[0]).size).toBeGreaterThan(0);
+    }
   });
 
   it("habilita exclusivamente Web y mantiene estado operacional vacío", async () => {

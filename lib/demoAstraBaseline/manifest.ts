@@ -273,6 +273,14 @@ export const SYNTHETIC_HOTEL_CONFIG = {
       images: ["/hotel999/rooms/double/double.jpg"],
     },
     {
+      name: "twin",
+      capacity: 2,
+      beds: "2 camas individuales",
+      description: "Habitación twin ficticia con dos camas individuales.",
+      highlights: ["Wi-Fi"],
+      images: ["/hotel999/rooms/twin/twin.jpg"],
+    },
+    {
       name: "triple",
       capacity: 3,
       beds: "1 cama doble y 1 individual",
@@ -310,7 +318,7 @@ export function sha256Text(value: string): string {
   return crypto.createHash("sha256").update(value).digest("hex");
 }
 
-export const SYNTHETIC_HOTEL_CONFIG_SHA256 = "e0662a80f8d6fda755a968427107fb1e57eb59b72a2d5f6579900e4ca95d5741";
+export const SYNTHETIC_HOTEL_CONFIG_SHA256 = "133d889f768a14b2126c822892cce9034b14f568376592df212966908ac9b314";
 
 export function buildBaselineControlDocument(targetFingerprint: string): BaselineControlDocument {
   return {
