@@ -10,35 +10,42 @@ No reemplaza el historial completo.
 
 recent_hitos_count: 10
 
-## 1. SEC-SAAS-CONFIG-READ-AUTHZ-01
+## 1. KB-DEMO-SAAS-CANONICAL-SOURCE-PARITY-01
+
+- `existing_repo_change` / `solo_hito`. Commit técnico `2fb13fb1b5e7930a45575cad96c1f315fec7c25c` y push confirmado en `origin/main`.
+- Twin se incorpora a la configuración sintética de `hotel999` para uso visual. Su disponibilidad para reservas sigue diferida.
+- 32/32 pruebas aprobadas. Vista previa local con el handler POST real y persistencia simulada. Sin acreditación de KB operacional ni de Demo SaaS Cloud.
+- La generación de 25 documentos no habilita su ingestión automática. [Huellas, evidencia y resoluciones BR1–BR4](hito_mcp.md#kb-demo-saas-canonical-source-parity-01).
+
+## 2. SEC-SAAS-CONFIG-READ-AUTHZ-01
 
 - `existing_repo_change` / `hito_plus_evolucion`. Commit técnico `6f440d0a8929c14beaaccd7af342c4a02651a51c` y push confirmado en `origin/main`.
 - Acceso por hotel, proyección sin credenciales almacenadas y actualización selectiva. Se conserva el esquema de roles.
 - El Asistente Técnico informó 135 pruebas en 15 archivos. Guardian verificó 122 en 15 archivos y reportó 7 focales de eventos. Persistencia simulada y serialización offline, sin acreditación operacional en Astra.
 - AGPT autorizó una base documental con tres personalizaciones locales excluidas. [Evidencia, límites y conciliación](hito_mcp.md#sec-saas-config-read-authz-01).
 
-## 2. PIPELINE-GRAPH-CREATE-LATERAL-CLOSURE-01
+## 3. PIPELINE-GRAPH-CREATE-LATERAL-CLOSURE-01
 
 - `existing_repo_change` / `hito_plus_evolucion`. Commit técnico `ff0de8c508260f8600e2978ce79872240d580b18` y push confirmado.
 - FIX04 pasó 285/285 pruebas. Los cuatro recorridos distinguieron disponibilidad de Wi-Fi e inclusión en tarifa, conservaron seis facetas en T1 y retomaron Create en T2.
 - Autoría focal de `mhFlowGraph.plan` (34/34). Sigue abierto `missing_original_prompt_key` en C2/E2. Graph global desactivado y causalidad formal SIN-RDA sin establecer.
 - [Matriz operacional y límites](hito_mcp.md#pipeline-graph-create-lateral-closure-01).
 
-## 3. LAB-SIN-RDA-06-ORIGINAL-PREP
+## 4. LAB-SIN-RDA-06-ORIGINAL-PREP
 
 - Clasificación: `external_operational_change` / `experimental_evidence_validation` / `solo_hito`. Commit, hash y push técnicos: `not_applicable`.
 - El original SIN V2 acreditado permitió revisar el intento preservado. Un revisor independiente no ciego respaldó la admisión lateral y la conservación propuesta. Se cumplieron los 17 predicados.
 - El bloque formal RDA permanece idéntico, con veredicto `indeterminate`. Siguen pendientes la fuente hotelera y la atribución causal exclusiva. Sin habilitación operacional ni extensión de custodia.
 - [Balance, referencias y limitaciones](hito_mcp.md#lab-sin-rda-06-original-prep).
 
-## 4. OPS-EXPERIMENTAL-EVIDENCE-PROFILES-CUTOVER-01
+## 5. OPS-EXPERIMENTAL-EVIDENCE-PROFILES-CUTOVER-01
 
 - Clasificación: `external_operational_change` / `operating_environment_cutover` / `solo_hito`. Commit, hash y push técnicos: `not_applicable`.
 - El 25/12/2026, Guardian validó la recuperación de ambos perfiles al estado aprobado con soporte para `experimental_evidence_validation`. El rollback volvió a ser aplicable y quedó sin ejecutar.
 - Los perfiles conservan `gpt-6.2-sol / low`. La validación favorable se limita a `gpt-6.3-astra / medium`. Se preservan los rechazos incorrectos históricos y la causa sigue indeterminada.
 - [Huellas, pruebas y limitaciones](hito_mcp.md#ops-experimental-evidence-profiles-cutover-01).
 
-## 5. GOV-EXPERIMENTAL-EVIDENCE-CLOSURE-01
+## 6. GOV-EXPERIMENTAL-EVIDENCE-CLOSURE-01
 
 - Clasificación: `existing_repo_change` / `hito_plus_evolucion`.
 - Commit técnico: `6e5d71688338448d3ee4da7e146b6486274cc33a`. Push confirmado en `origin/main`.
@@ -46,7 +53,7 @@ recent_hitos_count: 10
 - AH debe autorizar acciones, datos y custodia antes de cada operación. AGPT autoriza la admisión documental. El veredicto de evidencia carece de efecto habilitante operacional.
 - [Requisitos de evidencia y límites de activación](hito_mcp.md#gov-experimental-evidence-closure-01).
 
-## 6. SIN-RDA-DEVELOPER-EVIDENCE-01
+## 7. SIN-RDA-DEVELOPER-EVIDENCE-01
 
 - Clasificación: `existing_repo_change` / `hito_plus_evolucion`.
 - Commit técnico: `0e9d175cac1ec7a1cbf5cadc82790b7e135c91ca`. Push confirmado en `origin/main`.
@@ -54,7 +61,7 @@ recent_hitos_count: 10
 - Se verificaron la conformidad con la regla y la continuidad. En ese momento quedaron pendientes el original propio para la revisión semántica, la fuente hotelera independiente para la revisión factual y la atribución causal exclusiva. Veredicto `indeterminate`, autorización operacional `false`.
 - [Validación de custodia y límites de LAB-06](hito_mcp.md#sin-rda-developer-evidence-01).
 
-## 7. EXP-SIN-RDA-TURN-LIFECYCLE-01
+## 8. EXP-SIN-RDA-TURN-LIFECYCLE-01
 
 - Clasificación: `existing_repo_change` / `hito_plus_evolucion`.
 - Commit técnico: `84fa344707dfb6108503e007ffe948400f1dc8b5`. Push confirmado en `origin/main`.
@@ -62,7 +69,7 @@ recent_hitos_count: 10
 - Exclusividad operacional sin verificar. Atribución causal y evaluación integrada SIN–RDA pendientes. `operationalAuthorization: false`.
 - [Evidencia y límites de LAB-06](hito_mcp.md#exp-sin-rda-turn-lifecycle-01).
 
-## 8. LAB-SIN-RDA-05-PREP
+## 9. LAB-SIN-RDA-05-PREP
 
 - Clasificación: `existing_repo_change` / `hito_plus_evolucion`.
 - Commit técnico: `975450adbacefcdb4c75e5452d6f6157c4a8824b`. Push técnico confirmado en `origin/main`.
@@ -70,18 +77,10 @@ recent_hitos_count: 10
 - Estado operacional: LAB-05 operacional sigue pendiente de ejecución autorizada y de acreditar la procedencia, la ventana exclusiva, el par de lecturas persistidas y el original SIN propio.
 - Evidencia y límites: [registro histórico](hito_mcp.md#lab-sin-rda-05-prep).
 
-## 9. LAB-SIN-RDA-04-PREP
+## 10. LAB-SIN-RDA-04-PREP
 
 - Clasificación: `existing_repo_change` / `hito_plus_evolucion`.
 - Commit técnico: `63c6f8927572f98c55b98021d8fd5212fe9480ad`. Push técnico confirmado en `origin/main`.
 - Descripción breve: Selector experimental para un turno Web. `mhFlowGraph.plan` decide la admisión lateral de Create y `messageHandler` ejecuta los efectos. FIX01 preserva la ruta canónica ante un fallo de importación y FIX02 emite evidencia sanitizada como JSON completo en una línea.
 - Validación: Guardian acreditó control y experimento FIX02 T0–T2 en Developer. Técnico informó 139/139 pruebas offline.
 - Evidencia y límites: [registro histórico](hito_mcp.md#lab-sin-rda-04-prep).
-
-## 10. PIPELINE-GRAPH-CREATE-LATERAL-01
-
-- Clasificación: `existing_repo_change` / `hito_plus_evolucion`.
-- Commit técnico: `bcc7907474f660f5484c3980bbe186adb8bf3d95`. Push técnico confirmado en `origin/main`.
-- Descripción breve: `mhFlowGraph.plan` decide la admisión lateral de Create mediante la regla compartida v2. `messageHandler` ejecuta los efectos. FIX02 reduce a una la solicitud del patch de categoría en el caso admitido con error del escritor.
-- Validación: 89/89 pruebas offline en cinco suites, cuatro oráculos diferenciales, una caracterización histórica, typecheck y `git diff --check`.
-- Evidencia y límites: [registro histórico](hito_mcp.md#pipeline-graph-create-lateral-01).

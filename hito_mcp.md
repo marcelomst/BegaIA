@@ -19885,3 +19885,42 @@ La persistencia se probó por simulación. No se ejecutaron operaciones contra A
 El envelope técnico original conserva `expected_residual_worktree: []`. HDOC detectó tres diferencias locales con `skip-worktree` omitidas en la auditoría inicial de Guardian. Marcelo declaró que son personalizaciones de su entorno Developer ajenas al hito y pidió conservarlas. Las recuerda de hitos anteriores, sin evidencia técnica que permita fecharlas.
 
 AGPT autorizó una nueva base exclusivamente documental. Guardian y HDOC verificaron la coincidencia exacta de rutas, modos, flags y hashes de HEAD y del contenido local de `.gitignore`, `.npmrc` y `.vscode/settings.json`, sin residual adicional. Los tres archivos conservan `skip-worktree` y quedan excluidos de ambos commits. La conciliación preserva el commit técnico publicado y la discrepancia histórica.
+
+---
+
+### KB-DEMO-SAAS-CANONICAL-SOURCE-PARITY-01
+
+30/12/2026 · `existing_repo_change` · `solo_hito`
+
+El manifiesto sintético de `hotel999` incorpora Twin para dos personas, con dos camas individuales y la imagen `/hotel999/rooms/twin/twin.jpg`. El inventario canónico queda en `single`, `double`, `twin` y `triple`. Guardian verificó que los cuatro JPEG se decodifican y coinciden con los blobs versionados.
+
+```yaml
+technical_commit: present
+commit_hash: 2fb13fb1b5e7930a45575cad96c1f315fec7c25c
+commit_parent: b45be798b31079e4c0f079a017746f727bb4a111
+commit_subject: "fix(demo): align synthetic hotel rooms and KB preview with commercial scenarios"
+technical_push: confirmed
+remote: origin
+remote_ref: refs/heads/main
+guardian_verdict: valid
+canonicality_impact: mantiene
+canonical_sha256_before: e0662a80f8d6fda755a968427107fb1e57eb59b72a2d5f6579900e4ca95d5741
+canonical_sha256_after: 133d889f768a14b2126c822892cce9034b14f568376592df212966908ac9b314
+operational_kb_accredited: false
+demo_saas_cloud_accredited: false
+```
+
+Guardian recalculó ambos SHA-256 y comprobó su coherencia con `loadSeedDocuments` y `buildBaselineControlDocument`. Al excluir Twin de la comparación estructural, los datos coinciden íntegramente con la configuración previa. Se conservan los identificadores y el check-in a las 15:00, sin agregar contactos, tarifas ni condiciones. Se mantienen la fuente sintética única, los contratos de generación y persistencia y las protecciones de Demo Frozen. No se reconstruyó Demo Frozen.
+
+**Validación local**
+
+La vista previa de KB usó el handler POST real con configuración sintética, persistencia simulada, `upload: false` y `autoEnrich: false`. Se aprobaron 32/32 pruebas entre `test/unit/demoAstraBaseline.spec.ts` (22/22), `test/unit/kb.generator.room_info_img.spec.ts` (2/2) y `test/kb/templateCompiler.test.ts` (8/8). También pasaron TypeScript con `--noEmit --incremental false` y `git diff --check`.
+
+La evidencia se limita a las pruebas locales. No hubo acceso a Astra efectiva, ingestión ni generación de embeddings. Quedan sin acreditar la KB operacional y Demo SaaS Cloud.
+
+**Resoluciones de AGPT y pendientes fuera del hito**
+
+- **BR1.** Twin queda reservado al uso visual en el guion comercial. Se difiere su disponibilidad operacional y se mantiene intacto el proveedor de reservas.
+- **BR2.** Falta verificar las etiquetas comerciales en el consumidor visual real.
+- **BR3.** El contenido incompleto requiere vista previa y publicación selectiva. La generación de 25 documentos no autoriza su ingestión automática.
+- **BR4.** Se preserva el material histórico y se excluye de la ingestión inicial indiscriminada.
