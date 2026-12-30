@@ -19851,3 +19851,37 @@ Cada par compara el control C con el experimento focal E. Se verificó paridad f
 Los cuatro recorridos siguieron `reservation → amenities_info → reservation`, conservaron estrictamente 6/6 facetas protegidas en T1 y retomaron Create en T2. E1/T1 y E2/T1 acreditaron la autoría focal de `mhFlowGraph.plan` con `createLateralAdmission` v2 (17/17 predicados por experimento, 34/34 en total). Las lecturas auditadas registraron cero altas de reservas y cero ownership residual. Se recuperaron la configuración de control y el contenido factual original. La restauración generó una nueva revisión temporal.
 
 **Límites.** El rechazo compartido `missing_original_prompt_key` sigue abierto en C2 y E2, sin evidencia de regresión atribuible a Graph. La evidencia se limita a estos cuatro recorridos y deja sin establecer la atribución causal formal SIN-RDA. Graph global permanece desactivado. Quedan fuera la migración global y la habilitación permanente, productiva o comercial.
+
+---
+
+### SEC-SAAS-CONFIG-READ-AUTHZ-01
+
+30/12/2026 · `existing_repo_change` · `hito_plus_evolucion`
+
+El panel limita la lectura y la actualización de configuración al hotel y a los campos autorizados. La proyección omite credenciales almacenadas y el guardado selectivo conserva los atributos no proyectados. Se mantiene la canonicidad de `hotel_config` y del esquema de roles. Ver el [contrato de acceso y actualización](docs/architecture/admin_panel.md#configuración-administrativa-por-hotel).
+
+```yaml
+technical_commit: present
+commit_hash: 6f440d0a8929c14beaaccd7af342c4a02651a51c
+commit_parent: 1b62ed8dbf04a007bbdc4b39947ca550741ed8f1
+commit_subject: "fix(security): enforce tenant-scoped hotel config access and preserve credentials on updates"
+technical_push: confirmed
+remote: origin
+remote_ref: refs/heads/main
+guardian_verdict: valid
+canonicality_impact: mantiene
+```
+
+**Evidencia técnica**
+
+- El Asistente Técnico informó 135 pruebas aprobadas en 15 archivos.
+- Guardian verificó 122 pruebas en 15 archivos y reportó por separado 7 pruebas focales de eventos. Pasaron TypeScript, `git diff --check`, las reproducciones sintéticas independientes y la serialización offline con el SDK de Astra 2.0.1. Los recuentos no se suman.
+- Guardian confirmó el alcance de 14 archivos, su correspondencia con HEAD, el parent, el asunto, las exclusiones y el push. Quedaron resueltos B1, B2, B3, B3.1 y B4.
+
+La persistencia se probó por simulación. No se ejecutaron operaciones contra Astra efectiva. Quedan fuera de la acreditación la titularidad operacional de las referencias Email existentes y la provisión de nuevas referencias, que requiere un circuito independiente.
+
+**Conciliación del estado local**
+
+El envelope técnico original conserva `expected_residual_worktree: []`. HDOC detectó tres diferencias locales con `skip-worktree` omitidas en la auditoría inicial de Guardian. Marcelo declaró que son personalizaciones de su entorno Developer ajenas al hito y pidió conservarlas. Las recuerda de hitos anteriores, sin evidencia técnica que permita fecharlas.
+
+AGPT autorizó una nueva base exclusivamente documental. Guardian y HDOC verificaron la coincidencia exacta de rutas, modos, flags y hashes de HEAD y del contenido local de `.gitignore`, `.npmrc` y `.vscode/settings.json`, sin residual adicional. Los tres archivos conservan `skip-worktree` y quedan excluidos de ambos commits. La conciliación preserva el commit técnico publicado y la discrepancia histórica.

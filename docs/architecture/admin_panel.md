@@ -540,3 +540,31 @@ conversacional diaria, manteniendo la separación de dominios:
 
 El cambio no introduce timeline multicanal completa ni modifica contratos API,
 pero mejora significativamente la legibilidad operativa para recepción.
+
+## Configuración administrativa por hotel
+
+[SEC-SAAS-CONFIG-READ-AUTHZ-01](../../hito_mcp.md#sec-saas-config-read-authz-01) · 30/12/2026
+
+`GET /api/config` y `POST /api/hotels/update` aplican el esquema de roles vigente. `hotel_config` sigue siendo la fuente de verdad.
+
+| Perfil | Alcance de lectura y actualización |
+| --- | --- |
+| Superusuario global | Requiere simultáneamente `roleLevel = 0` y `hotelId = system`. Puede operar entre hoteles dentro del contrato administrativo. |
+| Técnicos y managers | Solo pueden operar sobre el hotel autorizado. |
+| Recepción | Solo recibe la proyección de canales del hotel autorizado. Puede modificar exclusivamente `forceCanonicalQuestion` en canales existentes. |
+
+### Credenciales
+
+La lectura devuelve una proyección explícita sin valores de credenciales almacenadas. Los indicadores de presencia son informativos y no conceden permisos de escritura.
+
+Al guardar, un valor vacío o enmascarado conserva la credencial almacenada. La sustitución de una credencial propia requiere un valor explícito y autorización para ese campo. Para Email se comprueban precondiciones de concurrencia y se preservan las referencias existentes. Ningún rol puede asignar ni sustituir un `secretRef` por esta vía.
+
+### Guardado selectivo
+
+El endpoint de actualización opera de forma condicional sobre hoteles existentes, sin `upsert`. Los consumidores de configuración, incluidos `EditHotelForm`, `ChannelPanel` y `HotelEventsPanel`, trabajan con la proyección autorizada. El guardado aplica solo los campos modificados y preserva los atributos ausentes de la proyección.
+
+- Las actualizaciones de arrays protegen contra reemplazos ambiguos y conflictos concurrentes. Se mantiene la compatibilidad con el formato anterior de `policies.cancellation.channels`.
+- Para borrar `eventsRegion`, el panel envía `null` y la persistencia aplica `$unset`. Omitir el campo conserva su valor.
+- Los eventos con `poiRefId` se conservan aunque carezcan de nombre.
+
+La validación de persistencia fue sintética y offline. La verificación en Astra efectiva, la acreditación de titularidad de referencias Email y el circuito de provisión de nuevas referencias quedan fuera de este hito.
