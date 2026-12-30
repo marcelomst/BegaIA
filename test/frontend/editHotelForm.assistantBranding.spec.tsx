@@ -32,6 +32,59 @@ describe("EditHotelForm assistant branding", () => {
     vi.clearAllMocks();
   });
 
+  it("conserva credenciales, envía solo sustituciones y limpia el formulario tras guardar", async () => {
+    vi.mocked(fetchHotelConfig).mockResolvedValue({
+      hotel: { hotelId: "A", hotelName: "Hotel A", defaultLanguage: "es", channelConfigs: {
+        whatsapp: { provider: "twilio", twilioFrom: "+15555555555" },
+        email: { credentialsStrategy: "ref" }, channelManager: {},
+      } },
+      credentialPresence: { whatsapp: { twilioAccountSid: true, twilioAuthToken: true, apiKey: true },
+        email: { secretRef: true }, channelManager: { password: true, username: true } },
+    });
+    const save = vi.fn(async () => Response.json({ ok: true }));
+    const onSaved = vi.fn();
+    vi.stubGlobal("fetch", save);
+    render(<EditHotelForm hotelId="A" onSaved={onSaved} />);
+    fireEvent.change(await screen.findByDisplayValue("Hotel A"), { target: { value: "Nuevo" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar configuración" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    const payload = (i: number) => JSON.parse((save.mock.calls as any)[i][1].body).updates;
+    expect(payload(0)).toEqual({ hotelName: "Nuevo" });
+    expect(JSON.stringify(payload(0))).not.toContain("credentialPresence");
+    fireEvent.click(screen.getByRole("button", { name: "Canales" }));
+    for (const label of ["Twilio Auth Token", "Twilio Account SID (AC...)", "API key (legacy)", "Username", "Password"]) {
+      expect(screen.getByPlaceholderText(label)).toHaveValue("");
+    }
+    expect(screen.queryByPlaceholderText("secretRef")).toBeNull();
+    fireEvent.change(screen.getByPlaceholderText("Twilio Auth Token"), { target: { value: "PRIVATE-new" } });
+    fireEvent.change(screen.getByPlaceholderText("Password"), { target: { value: "********" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar configuración" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(2));
+    expect(payload(1).channelConfigs).toEqual({ whatsapp: { twilioAuthToken: "PRIVATE-new" } });
+    expect(JSON.stringify(onSaved.mock.calls)).not.toContain("PRIVATE");
+    expect(screen.getByPlaceholderText("Twilio Auth Token")).toHaveValue("");
+  });
+
+  it("B3 evita guardar sin cambios y omite habitaciones y contactos intactos", async () => {
+    vi.mocked(fetchHotelConfig).mockResolvedValue({ hotel: {
+      hotelId: "A", hotelName: "A original", rooms: [{ name: "Suite" }],
+      contacts: { email: "local@example.org", phone: "123" }, channelConfigs: {},
+      policies: { cancellation: { channels: ["Web"] } },
+    } });
+    const save = vi.fn(async () => Response.json({ ok: true }));
+    vi.stubGlobal("fetch", save);
+    render(<EditHotelForm hotelId="A" />);
+    await screen.findByDisplayValue("A original");
+    fireEvent.click(screen.getByRole("button", { name: "Guardar configuración" }));
+    expect(save).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByDisplayValue("123"), { target: { value: "456" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar configuración" }));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    const body = JSON.parse((save.mock.calls as any)[0][1].body);
+    expect(body.updates).toEqual({ contacts: { phone: "456" } });
+    expect(body.expected).toEqual({ contacts: { phone: "123" } });
+  });
+
   it("carga valores existentes, muestra preview y guarda branding custom", async () => {
     (fetchHotelConfig as any).mockResolvedValue({
       hotel: {

@@ -6,8 +6,12 @@
  */
 import { NextRequest, NextResponse } from "next/server";
 import { getHotelConfig, updateHotelConfig } from "@/lib/config/hotelConfig.server";
-import { resolveEmailCredentials } from "@/lib/email/resolveEmailCredentials";
 import { normalizeAssistantBrandingInput } from "@/lib/config/assistantBranding";
+
+import { getCurrentUser } from "@/lib/auth/getCurrentUser";
+import { ConfigConflict, configAccess, hotelPatch, hotelView, panelPatch } from "@/lib/config/hotelConfigAccess";
+import { credentialFields, isReplacement } from "@/lib/config/hotelCredentials";
+import type { ChannelId } from "@/types/channel";
 
 function normalizeText(v: string) {
   return String(v || "")
@@ -24,87 +28,85 @@ function airportCodeWarnings(airports: Array<{ code?: string; name?: string }> |
     const name = normalizeText(String(a?.name || ""));
     if (!code || !name) continue;
     if (/laguna del sauce|punta del este/.test(name) && code !== "PDP") {
-      out.push(`airport_code_mismatch:${code}->PDP:${a?.name || ""}`);
+      out.push("airport_code_mismatch:PDP");
     }
     if (/carrasco/.test(name) && code !== "MVD") {
-      out.push(`airport_code_mismatch:${code}->MVD:${a?.name || ""}`);
+      out.push("airport_code_mismatch:MVD");
     }
     if (/jaguel|jaguel/.test(name) && code !== "MDO") {
-      out.push(`airport_code_mismatch:${code}->MDO:${a?.name || ""}`);
+      out.push("airport_code_mismatch:MDO");
     }
   }
   return out;
 }
 
 export async function POST(req: NextRequest) {
-  const { hotelId, updates } = await req.json();
-
-  // Validación de campos básicos
-  if (!hotelId || !updates) {
-    return NextResponse.json({ error: "Faltan datos obligatorios" }, { status: 400 });
-  }
-
-  // ⚠️ No permitir cambio de hotelId
-  if (updates.hotelId && updates.hotelId !== hotelId) {
-    return NextResponse.json({ error: "No se puede cambiar el hotelId" }, { status: 400 });
-  }
-
-  // ⚠️ No cambiar nombre del hotel system
-  if (hotelId === "system" && updates.hotelName) {
-    return NextResponse.json({ error: "No se puede cambiar el nombre del hotel system" }, { status: 400 });
-  }
-
-  if ("assistantBranding" in updates) {
-    const normalizedBranding = normalizeAssistantBrandingInput(updates.assistantBranding);
-    if (normalizedBranding?.error) {
-      return NextResponse.json({ error: normalizedBranding.error }, { status: 400 });
+  const invalid = () => NextResponse.json({ error: "Invalid configuration" }, { status: 400 });
+  const denied = () => NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  try {
+    const actor = await getCurrentUser();
+    if (!actor) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    const body = await req.json().catch(() => null);
+    if (!body?.updates || typeof body.hotelId !== "string" || !body.hotelId.trim()) return invalid();
+    const access = configAccess(actor, body.hotelId);
+    if (!access) return denied();
+    const { hotelId, canEdit } = access;
+    const parsed = (canEdit ? hotelPatch : panelPatch).safeParse(body.updates);
+    if (!parsed.success) return canEdit ? invalid() : denied();
+    const updates = parsed.data as Record<string, any>;
+    if (hotelId === "system" && "hotelName" in updates) return invalid();
+    if ("assistantBranding" in updates) {
+      const branding = normalizeAssistantBrandingInput(updates.assistantBranding);
+      if (branding.error) return NextResponse.json({ error: branding.error }, { status: 400 });
+      updates.assistantBranding = branding.value ?? null;
     }
-    updates.assistantBranding = normalizedBranding?.value ?? null;
-  }
 
-  // Sanitización / reglas para channelConfigs.email
-  const warnings: string[] = [];
-  if (updates.channelConfigs?.email) {
-    const email: any = updates.channelConfigs.email;
     const original = await getHotelConfig(hotelId);
-    const currentEmail: any = original?.channelConfigs?.email || {};
-
-    // Si viene credentialsStrategy = 'ref', intentar eliminar password si también hay secretRef
-    if (email.credentialsStrategy === 'ref' && email.secretRef) {
-      if (email.password) {
-        delete email.password; // no permitimos reintroducir inline
-        warnings.push('password_inline_removed');
+    if (original?.hotelId !== hotelId) return NextResponse.json({ error: "Not found" }, { status: 404 });
+    const channels = updates.channelConfigs;
+    if (!canEdit) {
+      const [id] = Object.keys(channels) as ChannelId[];
+      if (!original.channelConfigs?.[id]) return denied();
+    }
+    for (const [id, fields] of Object.entries(credentialFields)) {
+      const patch = channels?.[id];
+      if (!patch) continue;
+      for (const key of fields) {
+        if (!isReplacement(patch[key])) delete patch[key];
       }
     }
 
-    // Si secretRef existe pero no strategy, inferir
-    if (email.secretRef && !email.credentialsStrategy) {
-      email.credentialsStrategy = 'ref';
+    const email = channels?.email;
+    // Reference provisioning requires independently verified ownership. Never probe the environment.
+    if (email?.secretRef) return invalid();
+    const current = original.channelConfigs?.email;
+    const changesEmailAuth = !!(email?.password || email?.credentialsStrategy);
+    if (changesEmailAuth) {
+      if (current?.secretRef || current?.credentialsStrategy === "ref" ||
+          email.credentialsStrategy === "ref" || !(email.password || current?.password)) return invalid();
     }
-
-    // Si se elimina secretRef pero había uno antes y se deja password => marcar advertencia
-    if (!email.secretRef && currentEmail.secretRef && email.password) {
-      warnings.push('secretRef_removed_fallback_to_inline');
-    }
-
-    // Pre-chequeo: test de resolución (no aborta, solo warning si none)
-    const mergedEmail = { ...currentEmail, ...email };
-    const creds = resolveEmailCredentials(mergedEmail);
-    if (creds?.source === 'none') {
-      warnings.push('email_credentials_unresolved');
-    }
-    // Hard-fail: estrategia ref exige secretRef válido con env var presente
-    if (mergedEmail.credentialsStrategy === 'ref' && mergedEmail.secretRef) {
-      if (creds?.source !== 'env') {
-        return NextResponse.json({ error: 'email_secret_ref_env_missing', detail: { secretRef: mergedEmail.secretRef } }, { status: 400 });
+    if (channels) {
+      for (const id of Object.keys(channels)) {
+        if (!Object.keys(channels[id]).length) delete channels[id];
       }
+      if (!Object.keys(channels).length) delete updates.channelConfigs;
     }
-    updates.channelConfigs.email = mergedEmail;
+    if (!Object.keys(updates).length) return NextResponse.json({ ok: true, warnings: [] });
+    const warnings = airportCodeWarnings(updates.airports);
+    const expected = body.expected === undefined ? undefined : hotelView.safeParse(body.expected);
+    if (expected && !expected.success) return invalid();
+    await updateHotelConfig(hotelId, updates, {
+      existingOnly: true,
+      expected: expected?.data,
+      emailGuard: changesEmailAuth ? {
+        credentialsStrategy: current?.credentialsStrategy, secretRef: current?.secretRef, password: current?.password,
+      } : undefined,
+    });
+    return NextResponse.json({ ok: true, warnings });
+  } catch (error) {
+    if (error instanceof ConfigConflict) {
+      return NextResponse.json({ error: "Configuración modificada. Recargá antes de guardar." }, { status: 409 });
+    }
+    return NextResponse.json({ error: "Configuration update failed" }, { status: 500 });
   }
-
-  warnings.push(...airportCodeWarnings(updates.airports));
-
-  await updateHotelConfig(hotelId, updates);
-
-  return NextResponse.json({ ok: true, warnings });
 }

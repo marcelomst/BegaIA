@@ -21,7 +21,7 @@ export function useHotelWithDict() {
           fetchHotelConfig(user.hotelId),
           getDictionary(user.defaultLanguage || "en"),
         ]);
-        setHotel(cfg);
+        setHotel(cfg.hotel);
         setT(dict);
       } catch {
         setError("Error cargando datos del hotel");

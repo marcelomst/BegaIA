@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import { Country, City } from "country-state-city";
 import TagSelect from "@/components/ui/TagSelect";
 import { normalizeAmenityTags, amenityLabel } from "@/lib/taxonomy/amenities";
+import { credentialFields, isReplacement, type CredentialPresence } from "@/lib/config/hotelCredentials";
 import { fetchHotelConfig } from "@/lib/config/hotelConfig.client";
 import {
   ASSISTANT_ACKNOWLEDGEMENT_OPTIONS,
@@ -34,7 +35,7 @@ const TIMEZONES = [
 
 const EMPTY_CHANNEL_CONFIGS: Partial<ChannelConfigMap> = {};
 
-function ChannelConfigCard({ channel, config, onChange, t }: { channel: Channel; config?: ChannelConfigMap[Channel]; onChange: (cfg: ChannelConfigMap[Channel]) => void; t: any; }) {
+function ChannelConfigCard({ channel, config, presence, onChange, t }: { presence?: Record<string, boolean>; channel: Channel; config?: ChannelConfigMap[Channel]; onChange: (cfg: ChannelConfigMap[Channel]) => void; t: any; }) {
   const [showTwilioToken, setShowTwilioToken] = useState(false);
   const enabled = (config as any)?.enabled ?? false;
   const mode = (config as any)?.mode ?? "automatic";
@@ -50,6 +51,10 @@ function ChannelConfigCard({ channel, config, onChange, t }: { channel: Channel;
   return (
     <div className="flex flex-col gap-2 border rounded p-3 bg-white dark:bg-zinc-900">
       <label className="font-medium">{t.hotelEdit.channelLabels?.[channel] ?? channel}</label>
+      {credentialFields[channel]?.map(field => (
+        <small key={field}>{field} · {isReplacement((config as any)?.[field])
+          ? "Reemplazo pendiente" : presence?.[field] ? "Configurado (vacío conserva el valor)" : "Sin configurar"}</small>
+      ))}
       <label className="flex items-center gap-2 text-sm">
         <input type="checkbox" checked={enabled} onChange={e => patch({ enabled: e.target.checked })} />
         <span>{t.hotelEdit.enabled}</span>
@@ -97,7 +102,7 @@ function ChannelConfigCard({ channel, config, onChange, t }: { channel: Channel;
               </p>
               <input
                 className="border p-2 rounded text-sm"
-                type="text"
+                type="password" autoComplete="new-password"
                 placeholder="Twilio Account SID (AC...)"
                 value={(config as WhatsAppConfig)?.twilioAccountSid || ""}
                 onChange={e => patch({ twilioAccountSid: e.target.value })}
@@ -108,7 +113,7 @@ function ChannelConfigCard({ channel, config, onChange, t }: { channel: Channel;
               <div className="flex gap-2">
                 <input
                   className="border p-2 rounded text-sm flex-1"
-                  type={showTwilioToken ? "text" : "password"}
+                  autoComplete="new-password" type={showTwilioToken ? "text" : "password"}
                   placeholder="Twilio Auth Token"
                   value={(config as WhatsAppConfig)?.twilioAuthToken || ""}
                   onChange={e => patch({ twilioAuthToken: e.target.value })}
@@ -137,7 +142,7 @@ function ChannelConfigCard({ channel, config, onChange, t }: { channel: Channel;
                   />
                   <input
                     className="border p-2 rounded text-sm"
-                    type="text"
+                    type="password" autoComplete="new-password"
                     placeholder="API key (legacy)"
                     value={(config as WhatsAppConfig)?.apiKey || ""}
                     onChange={e => patch({ apiKey: e.target.value })}
@@ -163,7 +168,7 @@ function ChannelConfigCard({ channel, config, onChange, t }: { channel: Channel;
               />
               <input
                 className="border p-2 rounded text-sm"
-                type="text"
+                type="password" autoComplete="new-password"
                 placeholder="API key (legacy)"
                 value={(config as WhatsAppConfig)?.apiKey || ""}
                 onChange={e => patch({ apiKey: e.target.value })}
@@ -185,22 +190,18 @@ function ChannelConfigCard({ channel, config, onChange, t }: { channel: Channel;
             <input type="checkbox" checked={Boolean((config as any)?.secure)} onChange={e => patch({ secure: e.target.checked })} />
             <span>Secure (TLS/SSL)</span>
           </label>
-          <div className="grid grid-cols-2 gap-2">
-            <input className="border p-2 rounded" type="text" placeholder="secretRef" value={(config as any)?.secretRef || ""} onChange={e => patch({ secretRef: e.target.value })} />
-            <select className="border p-2 rounded" value={(config as any)?.credentialsStrategy || ((config as any)?.secretRef ? "ref" : ((config as any)?.password ? "inline" : "ref"))} onChange={e => patch({ credentialsStrategy: e.target.value })}>
-              <option value="ref">ref (secretRef)</option>
-              <option value="inline">inline (legacy)</option>
-            </select>
-          </div>
-          <input className="border p-2 rounded" type="password" placeholder="Password SMTP (LEGACY)" value={(config as any)?.password || ""} onChange={e => patch({ password: e.target.value })} />
-          <p className="text-xs text-amber-600">No guardes la contraseña aquí si usas secretRef.</p>
+          {presence?.secretRef || (config as any)?.credentialsStrategy === "ref" ? (
+            <p className="text-xs">La referencia de Email se administra fuera de este formulario.</p>
+          ) : (
+            <input className="border p-2 rounded" type="password" autoComplete="new-password" placeholder="Password SMTP (LEGACY)" value={(config as any)?.password || ""} onChange={e => patch({ password: e.target.value })} />
+          )}
         </div>
       )}
       {channel === "channelManager" && (
         <div className="flex flex-col gap-2">
           <input className="border p-2 rounded" type="text" placeholder="WSDL Endpoint URL" value={(config as any)?.endpointUrl || ""} onChange={e => patch({ endpointUrl: e.target.value })} />
-          <input className="border p-2 rounded" type="text" placeholder="Username" value={(config as any)?.username || ""} onChange={e => patch({ username: e.target.value })} />
-          <input className="border p-2 rounded" type="password" placeholder="Password" value={(config as any)?.password || ""} onChange={e => patch({ password: e.target.value })} />
+          <input className="border p-2 rounded" type="password" autoComplete="new-password" placeholder="Username" value={(config as any)?.username || ""} onChange={e => patch({ username: e.target.value })} />
+          <input className="border p-2 rounded" type="password" autoComplete="new-password" placeholder="Password" value={(config as any)?.password || ""} onChange={e => patch({ password: e.target.value })} />
         </div>
       )}
       <div className="mt-2 pt-2 border-t">
@@ -216,7 +217,28 @@ function ChannelConfigCard({ channel, config, onChange, t }: { channel: Channel;
   );
 }
 
+// The API treats arrays as units. For objects, only send edited leaves.
+function changedFields(before: any, after: any): any {
+  if (JSON.stringify(before) === JSON.stringify(after)) return undefined;
+  if (!after || typeof after !== "object" || Array.isArray(after)) return after ?? null;
+  const patch: Record<string, unknown> = {};
+  for (const key of new Set([...Object.keys(typeof before === "object" && before || {}), ...Object.keys(after)])) {
+    const value = changedFields(before?.[key], after[key]);
+    if (value !== undefined) patch[key] = value;
+  }
+  return Object.keys(patch).length ? patch : undefined;
+}
+
+// Only send the old values of edited paths. Branding and arrays have replacement semantics.
+function previousFields(before: any, delta: any): any {
+  if (!before || typeof before !== "object" || !delta || typeof delta !== "object" || Array.isArray(delta)) return before;
+  return Object.fromEntries(Object.keys(delta).map(key => [key, previousFields(before[key], delta[key])]));
+}
+
 export default function EditHotelForm({ hotelId, onSaved, showBackButton }: { hotelId: string; onSaved?: (hotel: HotelConfig) => void; showBackButton?: boolean }) {
+  const [presence, setPresence] = useState<CredentialPresence>({});
+  const initial = React.useRef<HotelConfig | null>(null);
+  const projected = React.useRef<Record<string, any>>({});
   const [tab, setTab] = useState("General");
   const [hotel, setHotel] = useState<HotelConfig | null>(null);
   const [t, setT] = useState<any>();
@@ -282,11 +304,16 @@ export default function EditHotelForm({ hotelId, onSaved, showBackButton }: { ho
   };
 
   useEffect(() => {
+    let active = true;
     async function load() {
       setLoading(true);
+      setHotel(null);
       try {
-        const { hotel: cfg } = await fetchHotelConfig(hotelId);
+        const { hotel: cfg, credentialPresence } = await fetchHotelConfig(hotelId);
         const dict = await getDictionary(cfg.defaultLanguage || "en");
+        if (!active || cfg.hotelId !== hotelId) return;
+        setPresence(credentialPresence ?? {});
+        projected.current = cfg;
         const isPlainObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 
         const raw: any = isPlainObject(cfg.amenities) ? { ...cfg.amenities } : {};
@@ -317,7 +344,7 @@ export default function EditHotelForm({ hotelId, onSaved, showBackButton }: { ho
         for (const s of slugs) if (!(s in sched)) sched[s] = "";
         const amenities = Object.keys(raw).length ? { ...raw, tags: slugs, schedules: sched } : undefined;
 
-        setHotel({
+        const loaded = {
           ...cfg,
           assistantBranding: isPlainObject((cfg as any).assistantBranding) ? (cfg as any).assistantBranding : undefined,
           amenities,
@@ -331,16 +358,19 @@ export default function EditHotelForm({ hotelId, onSaved, showBackButton }: { ho
           schedules: isPlainObject(cfg.schedules) ? cfg.schedules : undefined,
           hotelProfile: isPlainObject(cfg.hotelProfile) ? cfg.hotelProfile : undefined,
           attractionsInfo: typeof (cfg as any).attractionsInfo === "string" ? (cfg as any).attractionsInfo : undefined,
-        });
+        };
+        initial.current = loaded;
+        setHotel(loaded);
         setAttractionsPreview(Array.isArray((cfg as any).attractions) ? (cfg as any).attractions : null);
         setT(dict);
       } catch (e) {
-        setError("Error cargando datos del hotel");
+        if (active) setError("Error cargando datos del hotel");
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     }
     if (hotelId) void load();
+    return () => { active = false; };
   }, [hotelId]);
 
   useEffect(() => {
@@ -360,7 +390,7 @@ export default function EditHotelForm({ hotelId, onSaved, showBackButton }: { ho
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
-    if (!hotel) return;
+    if (!hotel || !initial.current || hotel.hotelId !== hotelId) return;
     const brandingValidation = normalizeAssistantBrandingInput(hotel.assistantBranding);
     const shouldClearAssistantBranding =
       !String(hotel.assistantBranding?.displayName ?? "").trim() &&
@@ -380,17 +410,17 @@ export default function EditHotelForm({ hotelId, onSaved, showBackButton }: { ho
       return;
     }
     const waCfg: any = hotel.channelConfigs?.whatsapp;
-    if (waCfg?.provider === "twilio") {
+    if (waCfg?.provider === "twilio" && waCfg !== initial.current.channelConfigs.whatsapp) {
       const twilioNum = String(waCfg?.twilioWhatsAppNumber ?? waCfg?.twilioFrom ?? "").trim();
       if (!twilioNum) {
         setError("WhatsApp Twilio Sender (FROM) es obligatorio.");
         return;
       }
-      if (!String(waCfg?.twilioAccountSid ?? "").trim()) {
+      if (!presence.whatsapp?.twilioAccountSid && !isReplacement(waCfg?.twilioAccountSid)) {
         setError("Twilio Account SID es obligatorio.");
         return;
       }
-      if (!String(waCfg?.twilioAuthToken ?? "").trim()) {
+      if (!presence.whatsapp?.twilioAuthToken && !isReplacement(waCfg?.twilioAuthToken)) {
         setError("Twilio Auth Token es obligatorio.");
         return;
       }
@@ -403,16 +433,54 @@ export default function EditHotelForm({ hotelId, onSaved, showBackButton }: { ho
     setError(null);
     setSuccessMessage(null);
     try {
-      const updates = {
-        ...hotel,
-        assistantBranding: shouldClearAssistantBranding ? null : brandingValidation.value,
-      };
-      const res = await fetch("/api/hotels/update", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ hotelId, updates }) });
+      const updates: Record<string, any> = {};
+      const expected: Record<string, any> = {};
+      for (const [key, value] of Object.entries(hotel)) {
+        if (["hotelId", "channelConfigs", "attractions", "touristEvents", "eventsRegion"].includes(key)) continue;
+        if (isSystemHotel && key === "hotelName") continue;
+        const delta = changedFields(initial.current[key as keyof HotelConfig], value);
+        if (delta === undefined) continue;
+        updates[key] = key === "assistantBranding" ? (shouldClearAssistantBranding ? null : brandingValidation.value) : delta;
+        expected[key] = key === "assistantBranding" ? projected.current[key] : previousFields(projected.current[key], delta);
+      }
+      const cleanChannels = structuredClone(hotel.channelConfigs ?? {});
+      const nextPresence = structuredClone(presence);
+      const changes: Record<string, any> = {};
+      for (const id of ALL_CHANNELS) {
+        const card = cleanChannels[id];
+        if (!card) continue;
+        const original: Record<string, any> = initial.current.channelConfigs[id] ?? {};
+        for (const [key, value] of Object.entries(card)) {
+          if (credentialFields[id]?.includes(key)) {
+            delete (card as any)[key];
+            if (!isReplacement(value)) continue;
+            (nextPresence[id] ??= {})[key] = true;
+          } else if (JSON.stringify(original[key]) === JSON.stringify(value)) continue;
+          (changes[id] ??= {})[key] = value;
+        }
+      }
+      if (Object.keys(changes).length) {
+        updates.channelConfigs = changes;
+        expected.channelConfigs = previousFields(projected.current.channelConfigs, changes);
+      }
+      if (!Object.keys(updates).length) return;
+      const res = await fetch("/api/hotels/update", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ hotelId, updates, expected }),
+      });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Error");
-      const nextAssistantBranding = shouldClearAssistantBranding ? undefined : brandingValidation.value ?? undefined;
-      setHotel((current) => current ? { ...current, assistantBranding: nextAssistantBranding } : current);
-      onSaved?.({ ...hotel, assistantBranding: nextAssistantBranding });
+      const nextAssistantBranding = "assistantBranding" in updates
+        ? updates.assistantBranding ?? undefined : hotel.assistantBranding;
+      const saved = { ...hotel, channelConfigs: cleanChannels, assistantBranding: nextAssistantBranding };
+      initial.current = saved;
+      projected.current = { ...projected.current };
+      for (const key of Object.keys(updates)) {
+        projected.current[key] = saved[key as keyof HotelConfig];
+      }
+      setPresence(nextPresence);
+      setHotel(saved);
+      onSaved?.(saved);
       setUpdateWarnings(Array.isArray(json.warnings) ? json.warnings : []);
       setSuccessMessage("Configuración guardada correctamente.");
     } catch (err: any) {
@@ -871,7 +939,7 @@ export default function EditHotelForm({ hotelId, onSaved, showBackButton }: { ho
         {tab === "Canales" && (
           <div className="grid gap-4">
             {ALL_CHANNELS.map(ch => (
-              <ChannelConfigCard key={ch} channel={ch} config={channelConfigs[ch]} onChange={cfg => setHotel(h => h ? ({ ...h, channelConfigs: { ...channelConfigs, [ch]: cfg } }) : h)} t={t} />
+              <ChannelConfigCard key={ch} presence={presence[ch]} channel={ch} config={channelConfigs[ch]} onChange={cfg => setHotel(h => h ? ({ ...h, channelConfigs: { ...channelConfigs, [ch]: cfg } }) : h)} t={t} />
             ))}
           </div>
         )}

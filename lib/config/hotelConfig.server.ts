@@ -1,6 +1,7 @@
 // Path: /root/begasist/lib/config/hotelConfig.server.ts
 
 import type { ChannelMode, HotelConfig } from "@/types/channel";
+import { adminMutation, ConfigConflict, hotelView, type AdminPatchOptions } from "./hotelConfigAccess";
 import { getAstraDB } from "@/lib/astra/connection";
 
 // Tipado laxo del documento crudo en Astra (puede traer _id, metadata, etc.)
@@ -147,9 +148,11 @@ export async function getAllHotelConfigs(): Promise<HotelConfig[]> {
 }
 
 // Actualiza la configuración de un hotel por su ID (merge profundo).
-export async function updateHotelConfig(hotelId: string, updates: Partial<HotelConfig>) {
+export async function updateHotelConfig(hotelId: string, updates: Partial<HotelConfig>, options?: AdminPatchOptions) {
   const collection = getHotelConfigCollection();
   const current = await collection.findOne({ hotelId }); // HotelConfigDoc | null
+
+  if (options?.existingOnly && !current) throw new ConfigConflict();
 
   // Base actual normalizada (asegurando estructuras)
   const base: HotelConfigDoc = {
@@ -165,7 +168,18 @@ export async function updateHotelConfig(hotelId: string, updates: Partial<HotelC
   // ❌ remover _id antes de hacer $set para evitar conflictos
   if (mergedDeep._id) delete mergedDeep._id;
 
-  await collection.updateOne({ hotelId }, { $set: mergedDeep }, { upsert: true });
+  if (options?.existingOnly && current) {
+    const { filter, set, unset } = adminMutation(current, hotelView.parse(sanitizeHotelConfig(current)), updates, options);
+    if (Object.keys(set).length || Object.keys(unset).length) {
+      const result = await collection.updateOne(filter, {
+        $set: { ...set, lastUpdated: mergedDeep.lastUpdated },
+        ...(Object.keys(unset).length ? { $unset: unset } : {}),
+      }, { upsert: false });
+      if (result.matchedCount !== 1) throw new ConfigConflict();
+    }
+  } else {
+    await collection.updateOne({ hotelId }, { $set: mergedDeep }, { upsert: true });
+  }
 
   // Devolvemos tipado estricto
   return sanitizeHotelConfig(mergedDeep);

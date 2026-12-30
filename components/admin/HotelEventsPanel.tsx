@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { fetchHotelConfig } from "@/lib/config/hotelConfig.client";
 import { useCurrentUser } from "@/lib/context/UserContext";
 
@@ -27,6 +27,7 @@ export function HotelEventsPanel() {
   const [eventsStats, setEventsStats] = useState<any>(null);
   const [eventsPreview, setEventsPreview] = useState<TouristEvent[] | null>(null);
   const [eventsDraft, setEventsDraft] = useState<TouristEvent[]>([]);
+  const [originalRegion, setOriginalRegion] = useState<string>();
   const [eventsRegion, setEventsRegion] = useState("");
   const [adminKey, setAdminKey] = useState("");
 
@@ -43,20 +44,26 @@ export function HotelEventsPanel() {
     } catch {}
   }, [adminKey]);
 
+  function loadSnapshot(hotel: { touristEvents?: TouristEvent[]; eventsRegion?: string }) {
+    const list = Array.isArray(hotel.touristEvents) ? hotel.touristEvents : [];
+    setEventsPreview(list);
+    setEventsDraft(list);
+    setOriginalRegion(hotel.eventsRegion);
+    setEventsRegion(hotel.eventsRegion ?? "");
+  }
+
   useEffect(() => {
+    let active = true;
+    setEventsMsg(null);
+    setEventsPreview(null);
+    setEventsDraft([]);
+    setEventsRegion("");
+    setOriginalRegion(undefined);
     if (!hotelId) return;
     fetchHotelConfig(hotelId)
-      .then((res) => {
-        const list = Array.isArray(res?.hotel?.touristEvents) ? res.hotel.touristEvents : [];
-        setEventsPreview(list);
-        setEventsDraft(list);
-        setEventsRegion(String((res?.hotel as any)?.eventsRegion || ""));
-      })
-      .catch(() => {
-        setEventsPreview(null);
-        setEventsDraft([]);
-        setEventsRegion("");
-      });
+      .then(({ hotel }) => { if (active) loadSnapshot(hotel); })
+      .catch(() => { if (active) setEventsMsg("Error cargando eventos locales."); });
+    return () => { active = false; };
   }, [hotelId]);
 
   if (userLoading) {
@@ -100,16 +107,8 @@ export function HotelEventsPanel() {
       } else {
         setEventsMsg(`Eventos enriquecidos: guardados=${savedCount}, fuente=${source}.`);
       }
-      const refreshed = await fetchHotelConfig(hotelId).catch(() => null);
-      if (refreshed?.hotel) {
-        const list = Array.isArray((refreshed.hotel as any).touristEvents) ? (refreshed.hotel as any).touristEvents : [];
-        setEventsPreview(list);
-        setEventsDraft(list);
-      } else if (savedCount === 0) {
-        // Fallback visual: si no pudimos refrescar y el backend guardó 0, limpiamos vista local.
-        setEventsPreview([]);
-        setEventsDraft([]);
-      }
+      const refreshed = await fetchHotelConfig(hotelId);
+      loadSnapshot(refreshed.hotel);
     } catch (e: any) {
       setEventsMsg(e?.message || "Error enriqueciendo eventos");
     } finally {
@@ -119,7 +118,14 @@ export function HotelEventsPanel() {
 
   const updateDraftField = (idx: number, field: keyof TouristEvent, value: string) => {
     setEventsDraft((prev) =>
-      prev.map((ev, i) => (i === idx ? { ...ev, [field]: value } : ev))
+      prev.map((ev, i) => {
+        if (i !== idx) return ev;
+        const next = { ...ev };
+        if (!value) delete next[field];
+        else if (field === "priority") next.priority = Number(value);
+        else Object.assign(next, { [field]: value });
+        return next;
+      })
     );
   };
   const updateDraftBoolean = (idx: number, field: keyof TouristEvent, value: boolean) => {
@@ -140,40 +146,42 @@ export function HotelEventsPanel() {
   };
 
   const saveDraftEvents = async () => {
-    if (!hotelId) return;
-    setEventsBusy(true);
+    if (!hotelId || !eventsPreview || eventsBusy) return;
     setEventsMsg(null);
+    const region = eventsRegion.trim();
+    const regionChanged = isSystemHotel && region !== (originalRegion ?? "").trim();
+    const updates: { touristEvents?: TouristEvent[]; eventsRegion?: string | null } = {};
+    const expected: { touristEvents?: TouristEvent[]; eventsRegion?: string } = {};
+    if (regionChanged) {
+      updates.eventsRegion = region || null;
+      expected.eventsRegion = originalRegion;
+    }
+    if (JSON.stringify(eventsDraft) !== JSON.stringify(eventsPreview)) {
+      if (eventsDraft.some(ev => !ev.name?.trim() && !ev.poiRefId?.trim())) {
+        setEventsMsg("Completá el nombre o la referencia POI, o eliminá el evento explícitamente.");
+        return;
+      }
+      updates.touristEvents = eventsDraft;
+      expected.touristEvents = eventsPreview;
+    }
+    if (!Object.keys(updates).length) return;
+    setEventsBusy(true);
     setEventsStats(null);
     try {
-      const cleaned = eventsDraft
-        .map((ev) => ({
-          poiRefId: String(ev.poiRefId || "").trim() || undefined,
-          name: String(ev.name || "").trim(),
-          notes: String(ev.notes || "").trim() || undefined,
-          startsAt: String(ev.startsAt || "").trim() || undefined,
-          endsAt: String(ev.endsAt || "").trim() || undefined,
-          venue: String(ev.venue || "").trim() || undefined,
-          sourceUrl: String(ev.sourceUrl || "").trim() || undefined,
-          priority: Number.isFinite(Number(ev.priority)) ? Number(ev.priority) : undefined,
-          hidden: Boolean(ev.hidden),
-          images: Array.isArray(ev.images) ? ev.images : [],
-        }))
-        .filter((ev) => ev.name);
       const res = await fetch("/api/hotels/update", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          hotelId,
-          updates: isSystemHotel
-            ? { touristEvents: cleaned, eventsRegion: (eventsRegion || "").trim() || undefined }
-            : { touristEvents: cleaned },
-        }),
+        body: JSON.stringify({ hotelId, expected, updates }),
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error || "Error guardando eventos locales");
-      setEventsPreview(cleaned);
-      setEventsDraft(cleaned);
-      setEventsMsg(`Eventos locales guardados (${cleaned.length}).`);
+      if (!res.ok || json.ok !== true) throw new Error(json.error || "Error guardando eventos locales");
+      if (regionChanged) {
+        setOriginalRegion(region || undefined);
+        setEventsRegion(region);
+      }
+      if (updates.touristEvents) setEventsPreview(updates.touristEvents);
+      setEventsMsg(regionChanged && !updates.touristEvents
+        ? "Región actualizada." : `Eventos locales guardados (${eventsDraft.length}).`);
     } catch (e: any) {
       setEventsMsg(e?.message || "Error guardando eventos locales");
     } finally {
@@ -211,7 +219,7 @@ export function HotelEventsPanel() {
         <button
           type="button"
           className="border px-3 py-1 rounded text-xs bg-white"
-          disabled={eventsBusy}
+          disabled={eventsBusy || !eventsPreview}
           onClick={saveDraftEvents}
         >
           {eventsBusy ? "Guardando…" : "Guardar eventos locales"}

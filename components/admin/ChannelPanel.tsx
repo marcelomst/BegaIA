@@ -88,21 +88,15 @@ export default function ChannelPanel({ channel }: { channel: ChannelId }) {
     if (!user?.hotelId) return;
     setLoading(true);
     try {
-      const full = await fetchHotelConfig(user.hotelId);
-      const hotelCfg = (full as any)?.hotel ?? full;
-      const prevCh: any = hotelCfg?.channelConfigs?.[channel] ?? {};
-      const nextCh = {
-        ...prevCh,
-        reservations: { ...(prevCh.reservations ?? {}), forceCanonicalQuestion: newVal },
-      };
-      await fetch("/api/hotels/update", {
+      const response = await fetch("/api/hotels/update", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           hotelId: user.hotelId,
-          updates: { channelConfigs: { [channel]: nextCh } },
+          updates: { channelConfigs: { [channel]: { reservations: { forceCanonicalQuestion: newVal } } } },
         }),
       });
+      if (!response.ok) return;
       setForceCanonical(newVal);
     } finally {
       setLoading(false);

@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("@/lib/auth/getCurrentUser", () => ({
+  getCurrentUser: async () => ({ hotelId: "hotel999", roleLevel: 10 }),
+}));
 vi.mock("@/lib/config/hotelConfig.server", () => ({
-  getHotelConfig: vi.fn(),
+  getHotelConfig: async () => ({ hotelId: "hotel999" }),
   updateHotelConfig: vi.fn(),
 }));
 vi.mock("@/lib/email/resolveEmailCredentials", () => ({
@@ -40,7 +43,7 @@ describe("hotels update route assistant branding", () => {
         roleLabel: "la asistente hotelera digital",
         avatarVariant: "female",
       },
-    });
+    }, { existingOnly: true });
   });
 
   it("trimmea branding custom antes de guardar", async () => {
@@ -69,7 +72,7 @@ describe("hotels update route assistant branding", () => {
         acknowledgementLabel: "Encantada",
         avatarVariant: "female",
       },
-    });
+    }, { existingOnly: true });
   });
 
   it("permite guardar solo avatarVariant sin nombre ni rol custom", async () => {
@@ -94,7 +97,7 @@ describe("hotels update route assistant branding", () => {
       assistantBranding: {
         avatarVariant: "male",
       },
-    });
+    }, { existingOnly: true });
   });
 
   it("tolera campos vacíos y limpia assistantBranding", async () => {
@@ -116,7 +119,7 @@ describe("hotels update route assistant branding", () => {
     expect(res.ok).toBe(true);
     expect(updateHotelConfig).toHaveBeenCalledWith("hotel999", {
       assistantBranding: null,
-    });
+    }, { existingOnly: true });
   });
 
   it("si displayName y roleLabel quedan vacíos, limpia también acknowledgementLabel", async () => {
@@ -139,7 +142,7 @@ describe("hotels update route assistant branding", () => {
     expect(res.ok).toBe(true);
     expect(updateHotelConfig).toHaveBeenCalledWith("hotel999", {
       assistantBranding: null,
-    });
+    }, { existingOnly: true });
   });
 
   it("rechaza strings absurdamente largos", async () => {
@@ -208,7 +211,7 @@ describe("hotels update route assistant branding", () => {
         roleLabel: "la asistente hotelera digital",
         acknowledgementLabel: "Un gusto",
       },
-    });
+    }, { existingOnly: true });
   });
 
   it("rechaza acknowledgementLabel inválido y no persiste cambios", async () => {
