@@ -2,9 +2,39 @@
 
 import crypto from "node:crypto";
 
-export const DEMO_ASTRA_BASELINE_VERSION = "demo-astra-baseline-v1";
+export const DEMO_ASTRA_BASELINE_VERSION = "demo-astra-baseline-v2";
 export const DEMO_ASTRA_HOTEL_ID = "hotel999";
-export const DEMO_ASTRA_APPLY_CONFIRMATION = "APPLY-DEMO-ASTRA-BASELINE-V1";
+export const DEMO_ASTRA_APPLY_CONFIRMATION = "APPLY-DEMO-ASTRA-BASELINE-V2";
+
+export const DEMO_ASTRA_RECOVERY_CONFIRMATION = "RESUME-PARTIAL-DEMO-ASTRA-BASELINE-V2";
+export const SAAS_TARGET = {
+  database: "BegaIA_SaaS",
+  databaseId: "8661125f-b483-488e-8b8d-38b24c702c66",
+  region: "us-east-2",
+  keyspace: "default_keyspace",
+  fingerprint: "5560ece46e0bef2d61b7a07e53482021ed1e929ca42d3fd9c642db685d2493c5",
+} as const;
+
+export const COLLECTION_DEFAULT_TTL = 0;
+
+export const VECTOR_CONTRACT = {
+  model: "text-embedding-ada-002", field: "$vector", dimension: 1536, metric: "cosine",
+  filters: ["hotelId", "category", "promptKey", "targetLang", "version", "originalName"],
+} as const;
+
+export const INDEX_ESTIMATES = {
+  developerObserved: 98, withoutPoi: 65, withPoi: 73, conservative: 90,
+  twoHotels: 82, twoHotelsConservative: 100, generalReference: 100,
+} as const;
+
+export const CONDITIONAL_CAPACITY = {
+  databaseCreated: "2026-12-30",
+  reference: "https://docs.datastax.com/en/astra-db-serverless/databases/database-limits.html",
+  generalReference: INDEX_ESTIMATES.generalReference,
+  budget: INDEX_ESTIMATES.conservative,
+  estimate: INDEX_ESTIMATES.withPoi,
+  risk: "ACCEPT-PARTIAL-INITIALIZATION-WITH-UNKNOWN-QUOTA",
+} as const;
 
 export const KNOWN_DEVELOPER_KEYSPACES = [
   "hotel_data",
@@ -14,7 +44,7 @@ export const KNOWN_DEVELOPER_KEYSPACES = [
 
 export type BaselineObjectKind = "collection" | "table";
 export type BaselineObjectState = "seeded" | "empty";
-export type BaselineCreationPolicy = "create-if-missing" | "preprovisioned";
+export type BaselineCreationPolicy = "create-if-missing";
 
 export type BaselineObjectContract = Readonly<{
   kind: BaselineObjectKind;
@@ -42,10 +72,10 @@ export const DEMO_ASTRA_OBJECTS: readonly BaselineObjectContract[] = [
     creation: "create-if-missing",
     dependsOn: ["baseline_control"],
     schemaRef: "types/channel.ts#HotelConfig",
-    purpose: "Configuración sintética de hotel999 con canal Web únicamente.",
+    purpose: "Configuración global reservada y hotel999 sintético Web.",
   },
   {
-    kind: "collection",
+    kind: "table",
     name: "category_registry",
     state: "seeded",
     creation: "create-if-missing",
@@ -63,7 +93,7 @@ export const DEMO_ASTRA_OBJECTS: readonly BaselineObjectContract[] = [
     purpose: "Playbooks sintéticos sin generación de embeddings.",
   },
   {
-    kind: "collection",
+    kind: "table",
     name: "hotel_content",
     state: "empty",
     creation: "create-if-missing",
@@ -72,7 +102,7 @@ export const DEMO_ASTRA_OBJECTS: readonly BaselineObjectContract[] = [
     purpose: "Contenido hidratado opcional; comienza vacío.",
   },
   {
-    kind: "collection",
+    kind: "table",
     name: "hotel_version_index",
     state: "empty",
     creation: "create-if-missing",
@@ -81,7 +111,7 @@ export const DEMO_ASTRA_OBJECTS: readonly BaselineObjectContract[] = [
     purpose: "Índice de versiones de contenido; comienza vacío.",
   },
   {
-    kind: "collection",
+    kind: "table",
     name: "hotel_text_collection",
     state: "empty",
     creation: "create-if-missing",
@@ -93,7 +123,7 @@ export const DEMO_ASTRA_OBJECTS: readonly BaselineObjectContract[] = [
     kind: "collection",
     name: "hotel999_collection",
     state: "empty",
-    creation: "preprovisioned",
+    creation: "create-if-missing",
     dependsOn: ["hotel_config"],
     schemaRef: "lib/retrieval/index.ts#getCollectionName",
     purpose: "Colección vectorial por hotel; opciones físicas no se inventan.",
@@ -141,7 +171,17 @@ export const DEMO_ASTRA_OBJECTS: readonly BaselineObjectContract[] = [
     creation: "create-if-missing",
     dependsOn: ["hotel_config"],
     schemaRef: "types/poi.ts#POIRecord",
-    purpose: "POI opcionales; no se copian datos de Developer.",
+    purpose: "POI regionales inicialmente vacíos; no se copian datos de Developer.",
+  },
+  {
+    kind: "table", name: "message_guards", state: "empty", creation: "create-if-missing",
+    schemaRef: "lib/demoAstraBaseline/astraAdapter.ts#TABLE_SCHEMAS",
+    purpose: "Deduplicación LWT con TTL de siete días.",
+  },
+  {
+    kind: "table", name: "category_overrides", state: "empty", creation: "create-if-missing",
+    schemaRef: "lib/demoAstraBaseline/astraAdapter.ts#TABLE_SCHEMAS",
+    purpose: "Overrides por hotel y categoría.",
   },
   {
     kind: "table",
@@ -184,6 +224,12 @@ export const DEMO_ASTRA_SOURCE_CONTRACT = [
     path: "seeds/system_playbook.seed.jsonl",
     sha256: "986561d0803ab7ac73b3f57d19cf213f77749210875f7047bc299b49c70d0f6d",
     usage: "apply_without_embeddings",
+  },
+  {
+    id: "system_languages",
+    path: "scripts/update-system-iso3to1.ts",
+    sha256: "8e38147be746c966d3c38b5e0d1c194b6c812f9257bd646bb8bb48deb6c7303b",
+    usage: "mapping_only",
   },
   {
     id: "hotel999_kb",

@@ -13,6 +13,7 @@ import {
   DEMO_ASTRA_OBJECTS,
   DEMO_ASTRA_SOURCE_CONTRACT,
   KNOWN_DEVELOPER_KEYSPACES,
+  SAAS_TARGET, CONDITIONAL_CAPACITY, INDEX_ESTIMATES, DEMO_ASTRA_RECOVERY_CONFIRMATION,
   SYNTHETIC_HOTEL_CONFIG,
   SYNTHETIC_HOTEL_CONFIG_SHA256,
 } from "@/lib/demoAstraBaseline/manifest";
@@ -65,13 +66,26 @@ export type PermissionInspection = Readonly<{
   method: string;
 }>;
 
+export type CapacityEvidence = Readonly<{
+  physicalIndexes: number;
+  effectiveQuota: number | null;
+  mode?: "confirmed" | "conditional";
+  approvedPlan?: string;
+  schemaDigest?: string;
+  admitted: boolean;
+  consistent: boolean;
+  // Conservative additional indexes for every missing object, including POI.
+  remaining: number;
+}>;
+
 export interface DemoAstraBaselineAdapter {
+  inspectCapacity(missing: readonly string[]): Promise<CapacityEvidence>;
   inspectNamespace(): Promise<NamespaceInventory>;
   inspectPermissions(): Promise<PermissionInspection>;
   inspectObject(object: BaselineObjectContract, limit: number): Promise<ObjectInspection>;
   getDocument(objectName: string, key: Readonly<Record<string, unknown>>): Promise<Record<string, unknown> | null>;
-  createObject(object: BaselineObjectContract): Promise<void>;
-  upsertDocument(document: SeedDocument): Promise<void>;
+  createObject(object: BaselineObjectContract, authorization?: object): Promise<void>;
+  upsertDocument(document: SeedDocument, authorization?: object): Promise<void>;
 }
 
 export class BaselineContractError extends Error {
@@ -88,7 +102,6 @@ export type PlanAction = Readonly<{
     | "seed"
     | "verify-empty"
     | "verify-seed"
-    | "blocked-preprovision"
     | "blocked-schema-unverified"
     | "blocked-schema-incompatible";
 }>;
@@ -98,11 +111,19 @@ export type BaselinePlan = Readonly<{
   writes: false;
   target: Readonly<{ keyspace: string; fingerprint: string }>;
   baselineVersion: string;
+  planFingerprint: string;
+  physicalIndexes: number;
+  effectiveQuota: number | null;
+  capacityMode: "confirmed" | "conditional" | "unconfirmed";
+  capacityAdmitted: boolean;
+  recoveryRequired: boolean;
+  writePermissionsReviewed: boolean;
   actions: readonly PlanAction[];
 }>;
 
 export type BaselineVerification = Readonly<{
   mode: "verify";
+  verification: "frozen" | "active";
   writes: false;
   ok: true;
   target: Readonly<{ keyspace: string; fingerprint: string }>;
@@ -177,6 +198,10 @@ export function assertTargetIdentity(input: TargetIdentityInput): VerifiedTarget
   if (fingerprint !== expected) {
     throw new BaselineContractError("TARGET_FINGERPRINT_MISMATCH");
   }
+  const authorized = `https://${SAAS_TARGET.databaseId}-${SAAS_TARGET.region}.apps.astra.datastax.com`;
+  if (endpoint !== authorized || keyspace !== SAAS_TARGET.keyspace || fingerprint !== SAAS_TARGET.fingerprint) {
+    throw new BaselineContractError("TARGET_NOT_AUTHORIZED");
+  }
   return { endpoint, keyspace, fingerprint };
 }
 
@@ -249,6 +274,11 @@ export function assertSyntheticSeedSafe(documents: readonly SeedDocument[]): voi
   if (!Array.isArray(hotelConfig.users) || hotelConfig.users.length !== 0) {
     throw new BaselineContractError("SYNTHETIC_SEED_USERS_NOT_EMPTY");
   }
+  const global = documents.find(d => d.objectName === "hotel_config" && d.value.hotelId === "system")?.value;
+  if (!global || canonicalJson(global.users) !== "[]" || canonicalJson(global.channelConfigs) !== "{}" ||
+      Object.keys(global).some(k => !["_id", "hotelId", "users", "channelConfigs", "iso3to1"].includes(k))) {
+    throw new BaselineContractError("SYSTEM_CONFIG_INVALID");
+  }
   const channels = hotelConfig.channelConfigs as Record<string, unknown> | undefined;
   if (!channels || Object.keys(channels).length !== 1 || !channels.web) {
     throw new BaselineContractError("SYNTHETIC_SEED_NOT_WEB_ONLY");
@@ -276,6 +306,51 @@ function parseJsonLines(raw: string): Record<string, unknown>[] {
     .map((line) => JSON.parse(line) as Record<string, unknown>);
 }
 
+type Row = Record<string, unknown>;
+
+export function projectRegistry(entry: Row): Row {
+  const { categoryId, name, enabled, fallback, intents, version, audience } = entry;
+  const router = entry.router as Row;
+  const retriever = entry.retriever as Row;
+  const templates = Object.entries(entry.templates as Row).map(([lang, template]) => [
+    lang, canonicalJson(audience === undefined ? template : { ...(template as Row), audience }),
+  ]);
+  return {
+    categoryId, name, enabled, fallback, intents, version,
+    routerCategory: router.category, routerPromptKey: router.promptKey,
+    retrieverTopK: retriever.topK, retrieverFilters: retriever.filters,
+    templates: Object.fromEntries(templates),
+  };
+}
+
+export function restoreRegistry(row: Row): Row {
+  const { categoryId, name, enabled, fallback, intents, version } = row;
+  const result: Row = {
+    categoryId, name, enabled, fallback, intents, version,
+    router: { category: row.routerCategory, promptKey: row.routerPromptKey },
+    retriever: { topK: row.retrieverTopK, filters: row.retrieverFilters },
+  };
+  result.templates = Object.fromEntries(Object.entries(row.templates as Record<string, string>).map(([lang, json]) => {
+    const { audience, ...template } = JSON.parse(json);
+    if (audience !== undefined) result.audience = audience;
+    return [lang, template];
+  }));
+  return result;
+}
+
+async function systemConfig() {
+  // Read only the pinned literal. Importing the update script would execute a write.
+  const source = DEMO_ASTRA_SOURCE_CONTRACT.find(entry => entry.id === "system_languages")!;
+  const script = await fs.readFile(path.join(REPO_ROOT, source.path), "utf8");
+  const literal = script.match(/const iso3to1 = [{]([^}]+)[}]/)?.[1] ?? "";
+  const pairs = Array.from(literal.matchAll(/^\s*([a-z]{3}): "([a-z]{2})",/gm), m => [m[1], m[2]]);
+  const iso3to1 = Object.fromEntries(pairs);
+  if (Object.keys(iso3to1).length !== 14 || iso3to1.spa !== "es") {
+    throw new BaselineContractError("SYSTEM_MAPPING_INVALID");
+  }
+  return { _id: "system", hotelId: "system", users: [], channelConfigs: {}, iso3to1 };
+}
+
 export async function loadSeedDocuments(targetFingerprint: string): Promise<readonly SeedDocument[]> {
   await verifyVersionedSources();
   const hotelConfigHash = crypto.createHash("sha256").update(canonicalJson(SYNTHETIC_HOTEL_CONFIG)).digest("hex");
@@ -288,36 +363,33 @@ export async function loadSeedDocuments(targetFingerprint: string): Promise<read
   const playbooks = parseJsonLines(
     await fs.readFile(path.join(REPO_ROOT, "seeds/system_playbook.seed.jsonl"), "utf8"),
   );
-  if (!categories.length || categories.some((entry) => typeof entry.categoryId !== "string")) {
+  if (categories.length !== 27 || new Set(categories.map(c => c.categoryId)).size !== 27 || categories.some((entry) => typeof entry.categoryId !== "string")) {
     throw new BaselineContractError("CATEGORY_REGISTRY_SOURCE_INVALID");
   }
-  if (!playbooks.length || playbooks.some((entry) => typeof entry._id !== "string" || typeof entry.text !== "string")) {
+  if (playbooks.length !== 3 || new Set(playbooks.map(p => p._id)).size !== 3 || playbooks.some((entry) => entry.language !== "spa" || typeof entry._id !== "string" || typeof entry.text !== "string")) {
     throw new BaselineContractError("SYSTEM_PLAYBOOK_SOURCE_INVALID");
   }
+  const system = await systemConfig();
   const documents: SeedDocument[] = [
+    { objectName: "hotel_config", key: { hotelId: DEMO_ASTRA_HOTEL_ID }, value: SYNTHETIC_HOTEL_CONFIG },
+    { objectName: "hotel_config", key: { hotelId: "system" }, value: system },
+    ...categories.map(entry => {
+      const value = projectRegistry(entry);
+      if (canonicalJson(restoreRegistry(value)) !== canonicalJson(entry)) {
+        throw new BaselineContractError("REGISTRY_PROJECTION_LOSS");
+      }
+      return { objectName: "category_registry" as const, key: { categoryId: entry.categoryId }, value };
+    }),
+    ...playbooks.map(entry => ({
+      objectName: "system_playbook" as const,
+      key: { _id: entry._id },
+      value: { ...entry, langIso1: system.iso3to1.spa, uploadedAt: "2026-11-25T00:00:00.000Z" },
+    })),
     {
       objectName: "baseline_control",
       key: { _id: `baseline:${DEMO_ASTRA_BASELINE_VERSION}` },
       value: buildBaselineControlDocument(targetFingerprint),
     },
-    {
-      objectName: "hotel_config",
-      key: { hotelId: DEMO_ASTRA_HOTEL_ID },
-      value: SYNTHETIC_HOTEL_CONFIG,
-    },
-    ...categories.map((entry) => ({
-      objectName: "category_registry" as const,
-      key: { categoryId: entry.categoryId },
-      value: {
-        _id: `category:${String(entry.categoryId)}`,
-        ...entry,
-      },
-    })),
-    ...playbooks.map((entry) => ({
-      objectName: "system_playbook" as const,
-      key: { _id: entry._id },
-      value: entry,
-    })),
   ];
   assertSyntheticSeedSafe(documents);
   return documents;
@@ -340,10 +412,10 @@ async function inspectAll(adapter: DemoAstraBaselineAdapter): Promise<Map<string
     if (error instanceof BaselineContractError) throw error;
     throw new BaselineContractError("NAMESPACE_INVENTORY_FAILED");
   }
-  if (!inventory.permissionsVerified) {
+  if (inventory.permissionsVerified !== true) {
     throw new BaselineContractError("NAMESPACE_INVENTORY_PERMISSION_UNVERIFIED");
   }
-  if (!inventory.collectionsComplete || !inventory.tablesComplete) {
+  if (inventory.collectionsComplete !== true || inventory.tablesComplete !== true) {
     throw new BaselineContractError("NAMESPACE_INVENTORY_INCOMPLETE");
   }
   assertUniqueInventoryNames(inventory.collections);
@@ -372,6 +444,9 @@ async function inspectAll(adapter: DemoAstraBaselineAdapter): Promise<Map<string
     const listed = object.kind === "collection"
       ? collectionNames.has(object.name)
       : tableNames.has(object.name);
+    if (!Number.isSafeInteger(snapshot.rowCount) || snapshot.rowCount < 0 || (!listed && snapshot.rowCount)) {
+      throw new BaselineContractError("TARGET_CONTENT_UNVERIFIED");
+    }
     if (snapshot.exists !== listed) {
       throw new BaselineContractError("NAMESPACE_INVENTORY_OBJECT_MISMATCH");
     }
@@ -381,7 +456,7 @@ async function inspectAll(adapter: DemoAstraBaselineAdapter): Promise<Map<string
 }
 
 function assertPhysicalSchemaVerified(snapshot: ObjectInspection): void {
-  if (snapshot.schemaStatus === "unverified") {
+  if (snapshot.schemaStatus !== "compatible" && snapshot.schemaStatus !== "incompatible") {
     throw new BaselineContractError("PHYSICAL_SCHEMA_UNVERIFIED");
   }
   if (snapshot.schemaStatus === "incompatible") {
@@ -417,7 +492,7 @@ export async function planBaseline(
     if (!snapshot.exists) {
       actions.push({
         object: object.name,
-        action: object.creation === "preprovisioned" ? "blocked-preprovision" : "create",
+        action: "create",
       });
     }
     if (snapshot.exists && snapshot.schemaStatus === "unverified") {
@@ -434,131 +509,197 @@ export async function planBaseline(
       throw new BaselineContractError("MANIFEST_SEED_MAPPING_INCOMPLETE");
     }
   }
+  const canInitialize = !snapshots.get("baseline_control")!.rowCount &&
+    [...snapshots.values()].every(s => !s.exists || s.schemaStatus === "compatible");
+  const pending = canInitialize
+    ? await checkContents(adapter, snapshots, documents.filter(d => d.objectName !== "baseline_control"), "partial")
+    : [];
+  const capacity = await measureCapacity(adapter, snapshots, pending);
   return {
     mode: "plan",
+    planFingerprint: capacity.planFingerprint,
+    physicalIndexes: capacity.physicalIndexes,
+    effectiveQuota: capacity.effectiveQuota,
+    capacityMode: capacity.mode ?? "unconfirmed",
     writes: false,
     target: safeTarget(target),
     baselineVersion: DEMO_ASTRA_BASELINE_VERSION,
+    recoveryRequired: snapshots.get("baseline_control")!.rowCount === 0 && [...snapshots.values()].some(s => s.exists),
+    writePermissionsReviewed: canWrite(await adapter.inspectPermissions()),
+    capacityAdmitted: canInitialize && capacityAllowed(capacity),
     actions,
   };
 }
 
-function comparableDocument(value: Record<string, unknown>): Record<string, unknown> {
-  const copy = { ...value };
-  delete copy.$vector;
-  delete copy.$vectorize;
-  return copy;
+function canWrite(permissions: PermissionInspection): boolean {
+  if (!["synthetic-adapter", "administrative-review"].includes(permissions.method)) return false;
+  return [permissions.verified, permissions.metadataRead, permissions.dataRead,
+    permissions.schemaWrite, permissions.dataWrite].every(value => value === true);
+}
+
+async function measureCapacity(adapter: DemoAstraBaselineAdapter, snapshots: Map<string, ObjectInspection>,
+  pending: readonly SeedDocument[]) {
+  const missing = [...snapshots].filter(([, state]) => !state.exists).map(([name]) => name);
+  const evidence = await adapter.inspectCapacity(missing);
+  const planFingerprint = crypto.createHash("sha256").update(canonicalJson({
+    target: SAAS_TARGET, baseline: buildBaselineControlDocument(SAAS_TARGET.fingerprint),
+    objects: DEMO_ASTRA_OBJECTS, schemaDigest: evidence.schemaDigest ?? null, pending,
+    initial: [...snapshots].map(([name, s]) => [name, s.exists, s.rowCount]),
+    physicalIndexes: evidence.physicalIndexes, effectiveQuota: evidence.effectiveQuota,
+    policy: evidence.mode === "conditional" ? CONDITIONAL_CAPACITY : "confirmed",
+  })).digest("hex");
+  return { ...evidence, missing, planFingerprint };
+}
+
+type Measurement = Awaited<ReturnType<typeof measureCapacity>>;
+
+function capacityAllowed(current: Measurement, previous?: Measurement): boolean {
+  const { admitted, consistent, physicalIndexes, effectiveQuota, remaining, missing } = current;
+  if (current.mode && !previous && current.approvedPlan !== current.planFingerprint) return false;
+  const conditional = current.mode === "conditional";
+  if (conditional !== (effectiveQuota === null)) return false;
+  const limit = conditional ? INDEX_ESTIMATES.conservative : effectiveQuota;
+  if (admitted !== true || consistent !== true || limit === null ||
+      ![physicalIndexes, limit, remaining].every(n => Number.isSafeInteger(n) && n >= 0)) return false;
+  if (previous && (physicalIndexes < previous.physicalIndexes || previous.effectiveQuota !== effectiveQuota ||
+      previous.mode !== current.mode || previous.approvedPlan !== current.approvedPlan ||
+      previous.schemaDigest !== current.schemaDigest)) return false;
+  const collections = DEMO_ASTRA_OBJECTS.filter(object => object.kind === "collection");
+  const absent = collections.filter(object => missing.includes(object.name));
+  if (remaining < absent.length || physicalIndexes < collections.length - absent.length) return false;
+  if (!missing.length && remaining !== 0) return false;
+  if (missing.includes("poi") && remaining < INDEX_ESTIMATES.withPoi - INDEX_ESTIMATES.withoutPoi) return false;
+  return Math.max(INDEX_ESTIMATES.conservative, physicalIndexes + remaining) <= limit;
+}
+
+type VerificationMode = "frozen" | "active" | "partial";
+
+async function checkContents(adapter: DemoAstraBaselineAdapter, snapshots: Map<string, ObjectInspection>,
+  documents: readonly SeedDocument[], mode: VerificationMode): Promise<SeedDocument[]> {
+  const grouped = documentsByObject(documents);
+  const pending: SeedDocument[] = [];
+  for (const object of DEMO_ASTRA_OBJECTS) {
+    const snapshot = snapshots.get(object.name)!;
+    const expected = grouped.get(object.name) ?? [];
+    if (!snapshot.exists) {
+      if (mode !== "partial") throw new BaselineContractError("BASELINE_OBJECT_MISSING");
+      pending.push(...expected);
+      continue;
+    }
+    assertPhysicalSchemaVerified(snapshot);
+    const mutable = mode === "active" && object.name !== "baseline_control";
+    if (snapshot.truncated && !mutable) throw new BaselineContractError("TARGET_CONTENT_UNBOUNDED");
+    if (!mutable && !expected.length && snapshot.rowCount) throw new BaselineContractError("OPERATIONAL_STATE_NOT_EMPTY");
+    let matched = 0;
+    for (const document of expected) {
+      const actual = await adapter.getDocument(object.name, document.key);
+      if (!actual && mode === "partial") {
+        pending.push(document);
+        continue;
+      }
+      if (!actual || canonicalJson(actual) !== canonicalJson(document.value)) {
+        throw new BaselineContractError("SEEDED_DOCUMENT_MISMATCH");
+      }
+      matched++;
+    }
+    if (!mutable && snapshot.rowCount !== matched) throw new BaselineContractError("SEEDED_OBJECT_CARDINALITY_MISMATCH");
+  }
+  return pending;
 }
 
 export async function verifyBaseline(
-  input: TargetIdentityInput,
-  adapter: DemoAstraBaselineAdapter,
+  input: TargetIdentityInput, adapter: DemoAstraBaselineAdapter, mode: "frozen" | "active" = "frozen",
 ): Promise<BaselineVerification> {
   const target = assertTargetIdentity(input);
   const documents = await loadSeedDocuments(target.fingerprint);
-  const grouped = documentsByObject(documents);
-  const snapshots = await inspectAll(adapter);
-
-  for (const object of DEMO_ASTRA_OBJECTS) {
-    const snapshot = snapshots.get(object.name)!;
-    if (!snapshot.exists) throw new BaselineContractError("BASELINE_OBJECT_MISSING");
-    assertPhysicalSchemaVerified(snapshot);
-    if (snapshot.truncated) throw new BaselineContractError("TARGET_CONTENT_UNBOUNDED");
-    const expectedDocuments = grouped.get(object.name) ?? [];
-    if (object.state === "empty") {
-      if (snapshot.rowCount !== 0) throw new BaselineContractError("OPERATIONAL_STATE_NOT_EMPTY");
-      continue;
-    }
-    if (snapshot.rowCount !== expectedDocuments.length) {
-      throw new BaselineContractError("SEEDED_OBJECT_CARDINALITY_MISMATCH");
-    }
-    for (const expected of expectedDocuments) {
-      const actual = await adapter.getDocument(object.name, expected.key);
-      if (!actual || canonicalJson(comparableDocument(actual)) !== canonicalJson(expected.value)) {
-        throw new BaselineContractError("SEEDED_DOCUMENT_MISMATCH");
-      }
-    }
-  }
-
+  await checkContents(adapter, await inspectAll(adapter), documents, mode);
   return {
-    mode: "verify",
-    writes: false,
-    ok: true,
-    target: safeTarget(target),
-    baselineVersion: DEMO_ASTRA_BASELINE_VERSION,
-    objectsVerified: DEMO_ASTRA_OBJECTS.length,
+    mode: "verify", verification: mode, writes: false, ok: true, target: safeTarget(target),
+    baselineVersion: DEMO_ASTRA_BASELINE_VERSION, objectsVerified: DEMO_ASTRA_OBJECTS.length,
     seedDocumentsVerified: documents.length,
   };
 }
 
+type MutationPhase = "schema" | "seed" | "marker";
+type Mutation = BaselineObjectContract | SeedDocument;
+
+// Only applyBaseline can issue a one-use permit after its preflight. A forwarded
+// call from another adapter (including a fixture) cannot redeem that permit.
+const permits = new WeakMap<object, {
+  adapter: DemoAstraBaselineAdapter; phase: MutationPhase; payload: string;
+  run: object; recovery: boolean; planFingerprint: string;
+}>();
+
+export function consumeMutationPermit(adapter: DemoAstraBaselineAdapter, permit: object | undefined,
+  phase: MutationPhase, payload: Mutation) {
+  const grant = permit && permits.get(permit);
+  if (permit) permits.delete(permit);
+  if (!grant || grant.adapter !== adapter || grant.phase !== phase || grant.payload !== canonicalJson(payload)) {
+    throw new BaselineContractError("MUTATION_NOT_AUTHORIZED");
+  }
+  return { recovery: grant.recovery, planFingerprint: grant.planFingerprint, run: grant.run };
+}
+
 export async function applyBaseline(
-  input: TargetIdentityInput & Readonly<{ confirmation: string }>,
+  input: TargetIdentityInput & Readonly<{ confirmation: string; recoveryConfirmation?: string }>,
   adapter: DemoAstraBaselineAdapter,
 ): Promise<BaselineApplyResult> {
   const target = assertTargetIdentity(input);
-  if (input.confirmation !== DEMO_ASTRA_APPLY_CONFIRMATION) {
-    throw new BaselineContractError("APPLY_CONFIRMATION_REQUIRED");
-  }
+  if (input.confirmation !== DEMO_ASTRA_APPLY_CONFIRMATION) throw new BaselineContractError("APPLY_CONFIRMATION_REQUIRED");
   const documents = await loadSeedDocuments(target.fingerprint);
-  const initial = await inspectAll(adapter);
-  for (const object of DEMO_ASTRA_OBJECTS) {
-    const snapshot = initial.get(object.name)!;
-    if (snapshot.exists) assertPhysicalSchemaVerified(snapshot);
+  let snapshots = await inspectAll(adapter);
+  const result = { mode: "apply", ok: true, target: safeTarget(target), baselineVersion: DEMO_ASTRA_BASELINE_VERSION } as const;
+  for (const snapshot of snapshots.values()) if (snapshot.exists) assertPhysicalSchemaVerified(snapshot);
+  if (snapshots.get("baseline_control")!.rowCount) {
+    await checkContents(adapter, snapshots, documents, "active");
+    return { ...result, idempotent: true, createdObjects: 0, upsertedDocuments: 0 };
   }
-  const control = initial.get("baseline_control");
-  const targetHasData = [...initial.values()].some((snapshot) => snapshot.exists && snapshot.rowCount > 0);
-
-  if (control?.exists && control.rowCount > 0) {
-    const verification = await verifyBaseline(input, adapter);
-    return {
-      mode: "apply",
-      ok: true,
-      idempotent: true,
-      target: verification.target,
-      baselineVersion: verification.baselineVersion,
-      createdObjects: 0,
-      upsertedDocuments: 0,
-    };
+  if ([...snapshots.values()].some(s => s.exists) && input.recoveryConfirmation !== DEMO_ASTRA_RECOVERY_CONFIRMATION) {
+    throw new BaselineContractError("PARTIAL_RECOVERY_AUTHORIZATION_REQUIRED");
   }
-  if (targetHasData) throw new BaselineContractError("TARGET_NOT_EMPTY");
+  const seeds = documents.filter(d => d.objectName !== "baseline_control");
+  const pending = await checkContents(adapter, snapshots, seeds, "partial");
+  if (!canWrite(await adapter.inspectPermissions())) throw new BaselineContractError("WRITE_PERMISSIONS_NOT_VERIFIED");
+  let capacity = await measureCapacity(adapter, snapshots, pending);
+  if (!capacityAllowed(capacity)) throw new BaselineContractError("CAPACITY_NOT_ADMITTED");
 
-  for (const object of DEMO_ASTRA_OBJECTS) {
-    const snapshot = initial.get(object.name)!;
-    if (!snapshot.exists && object.creation === "preprovisioned") {
-      throw new BaselineContractError("REQUIRED_PREPROVISIONED_OBJECT_MISSING");
+  const recovery = [...snapshots.values()].some(s => s.exists);
+  const run = {};
+  const { planFingerprint } = capacity;
+  async function mutate(phase: MutationPhase, payload: Mutation) {
+    const permit = {};
+    permits.set(permit, { adapter, phase, payload: canonicalJson(payload), recovery, planFingerprint, run });
+    try {
+      if ("kind" in payload) await adapter.createObject(payload, permit);
+      else await adapter.upsertDocument(payload, permit);
+    } finally {
+      permits.delete(permit);
     }
-  }
-
-  const permissions = await adapter.inspectPermissions();
-  if (
-    !permissions.verified ||
-    !permissions.metadataRead ||
-    !permissions.dataRead ||
-    !permissions.schemaWrite ||
-    !permissions.dataWrite
-  ) {
-    throw new BaselineContractError("WRITE_PERMISSIONS_NOT_VERIFIED");
   }
 
   let createdObjects = 0;
   for (const object of DEMO_ASTRA_OBJECTS) {
-    if (!initial.get(object.name)!.exists) {
-      await adapter.createObject(object);
-      createdObjects += 1;
+    if (snapshots.get(object.name)!.exists) continue;
+    await mutate("schema", object);
+    createdObjects++;
+    snapshots = await inspectAll(adapter);
+    const next = await measureCapacity(adapter, snapshots, pending);
+    if (!capacityAllowed(next, capacity) ||
+        (object.kind === "collection" && next.physicalIndexes === capacity.physicalIndexes)) {
+      throw new BaselineContractError("CAPACITY_NOT_ADMITTED");
     }
+    if (next.missing.includes(object.name) || next.missing.length !== capacity.missing.length - 1 ||
+        next.missing.some(name => !capacity.missing.includes(name))) throw new BaselineContractError("CREATION_INVENTORY_MISMATCH");
+    for (const state of snapshots.values()) if (state.exists) assertPhysicalSchemaVerified(state);
+    capacity = next;
   }
-  for (const document of documents) await adapter.upsertDocument(document);
+  const current = await checkContents(adapter, snapshots, seeds, "partial");
+  if (canonicalJson(current) !== canonicalJson(pending)) throw new BaselineContractError("TARGET_CHANGED");
+  for (const document of pending) await mutate("seed", document);
+  await checkContents(adapter, await inspectAll(adapter), seeds, "frozen");
+  await mutate("marker", documents.find(d => d.objectName === "baseline_control")!);
   await verifyBaseline(input, adapter);
-
-  return {
-    mode: "apply",
-    ok: true,
-    idempotent: false,
-    target: safeTarget(target),
-    baselineVersion: DEMO_ASTRA_BASELINE_VERSION,
-    createdObjects,
-    upsertedDocuments: documents.length,
-  };
+  return { ...result, idempotent: false, createdObjects, upsertedDocuments: pending.length + 1 };
 }
 
 export function buildRecoveryPlan(input: TargetIdentityInput): RecoveryPlan {
@@ -571,8 +712,8 @@ export function buildRecoveryPlan(input: TargetIdentityInput): RecoveryPlan {
     destructiveOperations: [],
     steps: [
       "Mantener el destino afectado fuera de tráfico y conservarlo para análisis.",
-      "Provisionar por autoridad humana un keyspace Demo vacío con credenciales específicas.",
-      "Calcular y aprobar el fingerprint del nuevo endpoint y keyspace.",
+      "Requerir autorización específica para completar sólo faltantes compatibles.",
+      "Conservar el destino V2 aprobado y detenerse ante discrepancias.",
       "Ejecutar plan para comprobar precondiciones sin escrituras.",
       "Ejecutar apply sólo mediante una autorización operacional independiente, confirmación explícita y permisos verificados.",
       "Ejecutar verify después del apply para comprobar el baseline resultante.",
