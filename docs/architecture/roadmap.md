@@ -11,16 +11,18 @@ ADR: `ADR-PIPELINE-RUNTIME-TARGET.md`
 
 ---
 
-## CHECKPOINT — DEMO ASTRA BASELINE CONTRACT 2026-11-25
+## CHECKPOINT — DEMO ASTRA BASELINE CONTRACT 2026-12-31
 
 ```yaml
 demo_astra_baseline_contract:
-  hito_id: INFRA-DEMO-ASTRA-BASELINE-CONTRACT-01
-  technical_commit: 1cacceac24730f690adcc2ae396f851da28df1ea
-  manifest_objects: 16
+  hito_id: INFRA-DEMO-SAAS-ASTRA-BOOTSTRAP-ADAPTATION-01
+  technical_commit: ea9950c906e212082ccc3961a90a7f0e2404092f
+  manifest_objects: 18
   contract_status: versioned_and_simulated
-  real_keyspace: not_provisioned
-  vector_schema: unverified
+  real_provisioning_authorized: false
+  real_provisioning_status: pending
+  effective_saas_quota: UNKNOWN
+  vector_schema: defined_locally
   write_rbac: not_accredited
   operational_apply: blocked
   data_isolation: not_accredited
@@ -30,16 +32,16 @@ demo_astra_baseline_contract:
   runtime_map_refresh_required: false
 ```
 
-El contrato versionado permite describir, planificar, verificar y simular un
-baseline Astra sintetico de Demo con controles fail-closed de identidad e
-inventario. Incluye schema vectorial triestado, CLI y adaptador Data API, sin
-modificar el runtime conversacional ni crear una fuente operacional paralela.
+El [bootstrap V2](../development/demo-astra-baseline.md) actualiza el contrato
+de `INFRA-DEMO-ASTRA-BASELINE-CONTRACT-01` del 25/11/2026 para `BegaIA_SaaS`.
+Las simulaciones locales cubren nueve colecciones, nueve tablas, 33 registros
+sintéticos, autorización de uso único, control de capacidad y recuperación
+sin sobrescritura.
 
-Permanecen pendientes el keyspace real, la acreditacion del schema vectorial y
-de permisos RBAC, apply y verify operacionales autorizados, promocion,
-rollback y cutover. Este checkpoint registra avance parcial del aislamiento de
-datos; no acredita aislamiento Astra, readiness operacional ni Demo Comercial
-congelada.
+Quedan pendientes la acreditación del SCB, credenciales, permisos, capacidad
+y esquema físico real, así como la compatibilidad de consumidores KB.
+El aprovisionamiento, la aplicación y verificación reales, la promoción,
+el rollback y el cutover siguen pendientes. Se conserva el nivel de readiness comercial.
 
 ---
 

@@ -19924,3 +19924,39 @@ La evidencia se limita a las pruebas locales. No hubo acceso a Astra efectiva, i
 - **BR2.** Falta verificar las etiquetas comerciales en el consumidor visual real.
 - **BR3.** El contenido incompleto requiere vista previa y publicación selectiva. La generación de 25 documentos no autoriza su ingestión automática.
 - **BR4.** Se preserva el material histórico y se excluye de la ingestión inicial indiscriminada.
+
+---
+
+### INFRA-DEMO-SAAS-ASTRA-BOOTSTRAP-ADAPTATION-01
+
+31/12/2026 · `existing_repo_change` · `hito_plus_evolucion`
+
+El [contrato Astra Demo V2](docs/development/demo-astra-baseline.md) adapta localmente el bootstrap a `BegaIA_SaaS` con nueve colecciones Data API, nueve tablas CQL y 33 registros sintéticos. Conserva las 81 plantillas y la huella de `hotel999` del hito de paridad anterior. La autorización administrativa de uso único, los controles de capacidad y la recuperación no destructiva se validaron con simulaciones.
+
+```yaml
+technical_commit: present
+commit_hash: ea9950c906e212082ccc3961a90a7f0e2404092f
+commit_parent: 593a023f8777c3a42eb0990bbef5b89149860ebb
+commit_subject: "feat(infra): adapt Astra Demo bootstrap V2 to SaaS with administrative authorization and capacity controls"
+technical_push: confirmed
+remote: origin
+remote_ref: refs/heads/main
+guardian_verdict: valid
+canonicality_impact: fortalece
+runtime_map_refresh_required: false
+effective_saas_quota: UNKNOWN
+operational_permissions: pending
+operational_scb_and_credentials: pending
+real_provisioning_authorized: false
+real_provisioning_status: pending
+commercial_readiness: pending
+```
+
+**Evidencia de Guardian**
+
+- B01, B02 y B03 resueltos en la reauditoría. Pasaron 110/110 pruebas entre `test/unit/demoAstraBaseline.spec.ts` (100/100), `test/unit/kb.generator.room_info_img.spec.ts` (2/2) y `test/kb/templateCompiler.test.ts` (8/8), además de TypeScript sin emisión, `git diff --check` y las verificaciones posteriores al commit y al push.
+- Guardian reprodujo el rechazo de sesiones externas, evidencia contradictoria, mutaciones directas y 80 combinaciones de argumentos duplicados. Verificó exclusividad concurrente y persistencia de la reserva ante fallo simulado. En `hotel_config` y `baseline_control` se rechazaron TTL 60 e indeterminado y se aceptó TTL 0 acreditado.
+
+**Límites**
+
+La actualización del contrato existente fortalece la trazabilidad entre el seed canónico y las condiciones de uso en SaaS. Sólo se verificó la identidad contractual local. No hubo conexión a Astra, aprovisionamiento, cutover ni habilitación comercial. Siguen pendientes H12, H13, H14, la lectura de documentos directos por `getLatestPlaybook` y la interpretación de `audience: internal`. El runtime conversacional y los consumidores KB permanecen sin cambios.
