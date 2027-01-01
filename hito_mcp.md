@@ -20043,3 +20043,135 @@ físicos, 0 registros de seed y sin marcador. La autorización inicial se consum
 La recuperación incremental era viable según el contrato. El aprovisionamiento
 sigue suspendido y la recuperación real requiere autorización independiente.
 Falta obtener evidencia operacional para determinar la causa raíz.
+
+---
+
+### INFRA-DEMO-SAAS-ASTRA-PROVISIONING-01
+
+01/01/2027 · `external_operational_change` · `solo_hito`
+
+Guardian verificó en lectura el estado **Frozen** de `BegaIA_SaaS` tras una
+inicialización y siete recuperaciones incrementales no destructivas. La
+verificación acredita el estado observado durante la auditoría independiente.
+
+```yaml
+hito_id: INFRA-DEMO-SAAS-ASTRA-PROVISIONING-01
+hito_type: operating_environment_cutover
+hito_change_classification: external_operational_change
+technical_commit: not_applicable
+commit_hash: not_applicable
+technical_push: not_applicable
+explicit_not_applicable_reason: El cambio ocurrió íntegramente en Astra SaaS sin cambios técnicos versionables atribuibles al aprovisionamiento.
+external_material_scope: Creación física según el manifest V2, carga del seed canónico, marcador final y verificación Frozen.
+affected_external_resources:
+  database: BegaIA_SaaS
+  provider: AWS
+  region: us-east-2
+  keyspace: default_keyspace
+  baseline_version: demo-astra-baseline-v2
+  target_fingerprint_prefix: "5560ece46e0b"
+sanitized_before_evidence:
+  inventory: {collections: 0, tables: 0, physical_indexes: 0}
+  initial_plan_prefix: "787f6551934b"
+  authenticated_interfaces: [data_api, cql]
+sanitized_after_evidence:
+  mode: verify
+  writes: false
+  verification: frozen
+  objects_verified: 18
+  collections_verified: 9
+  tables_verified: 9
+  physical_schema_compatibility: pass
+  seed_documents_verified: 33
+  installation_marker: present
+  physical_indexes: 67
+  operational_records_detected: 0
+  unexpected_records_detected: 0
+  embeddings_detected: 0
+repository_baseline_head: 3743e9678ddc201c159b5e90d6ba2919bb99e6bf
+repository_working_tree_before:
+  branch: main
+  visible_worktree: clean
+  historical_skip_worktree_blobs_directly_measured: false
+repository_working_tree_after:
+  branch: main
+  head: 4d52cd540b001a615b4390616d1482b0131c5713
+  origin_main: 4d52cd540b001a615b4390616d1482b0131c5713
+  index: clean
+  visible_worktree: clean
+  attributable_changes: 0
+  unexpected_residual: []
+repository_integrity_result: pass
+validations_performed: [identidad, inventario, esquemas, seed, índices, verify_frozen, autorizaciones, planes, integridad_git]
+validations_result: {overall: pass, E01: resolved, E02: resolved, blocking_findings: []}
+agpt_transition_authorization: AGPT autorizó expresamente la admisión de la transición externa a auditoría.
+human_responsible_for_external_actions: Marcelo Martínez
+guardian_verdict: valid
+substitute_evidence: complete
+rollback_status: not_executed
+rollback_plan_or_explicit_irreversibility_assessment: Irreversibilidad operacional controlada. Volver al inventario vacío exigiría una intervención destructiva con autorización independiente. No se autorizó ni ejecutó rollback destructivo.
+astra_saas_provisioning: FROZEN_VERIFIED
+operational_kb_accredited: false
+runtime_deployed_accredited: false
+application_cutover_performed: false
+commercial_readiness: NOT_ACCREDITED
+```
+
+**Secuencia y custodia**
+
+La primera interrupción (`TARGET_OBJECT_CREATE_FAILED`) dejó 4 objetos,
+14 faltantes y 24 índices, sin seed ni marcador. La autorización inicial quedó
+consumida. Los estados históricos previos a cada intento fueron los siguientes.
+
+| Intento | Objetos | Índices físicos | Prefijo del plan |
+| --- | ---: | ---: | --- |
+| Inicialización | 0 | 0 | `787f6551934b` |
+| Recuperación 1 | 4 | 24 | `401d58d28dbf` |
+| Recuperación 2 | 8 | 32 | `496bc68d8fd6` |
+| Recuperación 3 | 9 | 39 | `f72ceaa05c8a` |
+| Recuperación 4 | 10 | 46 | `ceb48cc753d3` |
+| Recuperación 5 | 11 | 53 | `e52475b5f598` |
+| Recuperación 6 | 12 | 60 | `4e0975f94ed8` |
+| Recuperación 7 | 13 | 67 | `3add959bf8c5` |
+
+Guardian recalculó las ocho huellas completas a partir de esos estados
+informados. Todas coincidieron con las revisiones (siete archivadas y una
+activa en la auditoría) y las ocho reservas persistentes. Cada intento tuvo
+autorización independiente de un solo uso. Se preservaron las reservas
+consumidas y los objetos existentes. Marcelo informó que el último `apply`
+creó cinco objetos y escribió 33 registros.
+
+**Verificación independiente y límites**
+
+- La medición física independiente corresponde al estado final. Guardian
+  verificó 27 categorías con 81 plantillas (27 por idioma en es, en y pt),
+  tres playbooks, dos configuraciones (`system` y `hotel999`) y un marcador.
+  Se preservaron la huella de `hotel999`, Twin informativa y el check-in a las 15:00.
+- La admisión fue condicional. Frente a una estimación inicial de 73 índices,
+  se midieron 67 de los 90 presupuestados. El margen interno de 23 y la referencia
+  general de 100 no acreditan capacidad adicional. La cuota efectiva sigue en
+  `UNKNOWN` y la expansión carece de autorización.
+- Se informó `TIMEOUT` al crear `hotel999_collection`, `guests`, `conversations`,
+  `messages`, `conv_state` y `poi`. Se verificó después su existencia. Tanto la
+  causa del primer fallo como la de los timeouts permanecen en `UNKNOWN`.
+  La corrección de los timeouts queda fuera del hito.
+- El estado Frozen no acredita KB operacional, runtime desplegado, promoción
+  ni habilitación comercial. No hubo cutover de aplicación.
+
+**Trazabilidad del repositorio**
+
+La transcripción contemporánea de Marcelo aportada por AGPT acredita que la
+inicialización dependía de verificar `main`, el HEAD inicial `3743e96` y el
+árbol visible limpio. No se midieron entonces los blobs ocultos por
+`skip-worktree`. Su preservación se corroboró mediante auditorías previas
+e intermedias, historial Git y comprobación posterior del residual especial.
+
+Los dos commits intermedios pertenecen exclusivamente a
+[observabilidad](#infra-demo-saas-astra-bootstrap-observability-01). El técnico
+fue `848cca05c822b7bd6248b3290a8aa29988a9c82b` y el documental
+`4d52cd540b001a615b4390616d1482b0131c5713` fue la base de recuperación y
+auditoría final. Ninguno de los baselines es un commit técnico del aprovisionamiento.
+
+AGPT identificó `INFRA-DEMO-SAAS-ASTRA-TARGET-01` exclusivamente como antecedente
+analítico. Ese análisis no autorizó el aprovisionamiento y carece de cierre
+versionado independiente acreditado.
