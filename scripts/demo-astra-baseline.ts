@@ -7,6 +7,7 @@ import {
   BaselineContractError,
   buildRecoveryPlan,
   computeTargetFingerprint,
+  sanitizedContractFailure,
   planBaseline,
   verifyBaseline,
 } from "@/lib/demoAstraBaseline/contract";
@@ -66,8 +67,7 @@ function printSanitized(value: unknown): void {
 }
 
 export function formatSanitizedCliFailure(error: unknown): string {
-  const code = error instanceof BaselineContractError && /^[A-Z][A-Z0-9_]{1,80}$/.test(error.code) ? error.code : "UNEXPECTED_FAILURE";
-  return JSON.stringify({ ok: false, code });
+  return JSON.stringify(sanitizedContractFailure(error));
 }
 
 export async function runDemoAstraBaselineCli(

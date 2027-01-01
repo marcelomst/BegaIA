@@ -8,7 +8,7 @@ import { lstatSync, readFileSync, mkdirSync, realpathSync } from "node:fs";
 import { Client, auth, policies } from "cassandra-driver";
 import { DataAPIClient, Table } from "@datastax/astra-db-ts";
 import { DEMO_CHANNEL_MANAGER_RESERVATIONS_SCHEMA } from "@/lib/db/demoChannelManagerReservations";
-import { assertTargetIdentity, consumeMutationPermit, BaselineContractError } from "@/lib/demoAstraBaseline/contract";
+import { assertTargetIdentity, consumeMutationPermit, BaselineContractError, objectCreationFailure } from "@/lib/demoAstraBaseline/contract";
 import type {
   CapacityEvidence, DemoAstraBaselineAdapter,
   NamespaceInventory,
@@ -161,9 +161,13 @@ export function collectionStatus(name: string, options: Row | undefined, physica
     ? "compatible" : "incompatible";
 }
 
-export function checkedResponse<T>(response: T): T {
+function providerFailed(response: unknown) {
   const errors = (response as Row | null)?.errors;
-  if ((errors && (!Array.isArray(errors) || errors.length)) || (response as Row | null)?.error) {
+  return (errors && (!Array.isArray(errors) || errors.length)) || (response as Row | null)?.error;
+}
+
+export function checkedResponse<T>(response: T): T {
+  if (providerFailed(response)) {
     throw new BaselineContractError("PROVIDER_RESPONSE_ERROR");
   }
   return response;
@@ -334,11 +338,14 @@ export class AstraDataApiBaselineAdapter implements DemoAstraBaselineAdapter {
     }
   }
 
-  async #query(statement: string, params: unknown[] = []) {
+  async #execute(statement: string, params: unknown[] = []) {
     if (!this.#connected || this.#closed) throw new BaselineContractError("SESSION_EVIDENCE_REQUIRED");
+    return this.#cql.execute(statement, params, { prepare: params.length > 0 });
+  }
+
+  async #query(statement: string, params: unknown[] = []) {
     try {
-      const result = checkedResponse(await this.#cql.execute(statement, params, { prepare: params.length > 0 }));
-      if (statement.startsWith("CREATE TABLE ")) return [];
+      const result = checkedResponse(await this.#execute(statement, params));
       if (result.pageState || !Array.isArray(result.rows)) throw new BaselineContractError("CQL_RESULT_INCOMPLETE");
       return result.rows;
     } catch (error) {
@@ -458,18 +465,17 @@ export class AstraDataApiBaselineAdapter implements DemoAstraBaselineAdapter {
   async createObject(input: BaselineObjectContract, permit?: object): Promise<void> {
     const object = structuredClone(input);
     await this.#authorize(permit, "schema", object);
+    let response: unknown;
     try {
-      if (object.kind === "collection") {
-        // SDK 2.0.1 createCollection omits lexical and rerank from the wire command.
-        checkedResponse(await this.#db.command({
-          createCollection: { name: object.name, options: collectionOptions(object.name) },
-        }));
-      } else {
-        await this.#query(createTableCql(object.name));
-      }
-    } catch {
-      throw new BaselineContractError("TARGET_OBJECT_CREATE_FAILED");
+      // SDK 2.0.1 createCollection omits lexical and rerank from the wire command.
+      response = object.kind === "collection"
+        ? await this.#db.command({ createCollection: { name: object.name, options: collectionOptions(object.name) } })
+        : await this.#execute(createTableCql(object.name));
+      if (!providerFailed(response)) return;
+    } catch (error) {
+      throw objectCreationFailure(object.name, error);
     }
+    throw objectCreationFailure(object.name, response);
   }
 
   async upsertDocument(input: SeedDocument, permit?: object): Promise<void> {

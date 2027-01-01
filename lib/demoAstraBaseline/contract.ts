@@ -88,11 +88,158 @@ export interface DemoAstraBaselineAdapter {
   upsertDocument(document: SeedDocument, authorization?: object): Promise<void>;
 }
 
+// Snapshot only contractual primitives. CLI formatting never reads the public
+// properties of a thrown value, even if a caller has replaced them.
+const publicCodes = new Set([
+  "ADMINISTRATIVE_REVIEW_INVALID", "APPLICATION_KEYSPACE_MISMATCH", "APPLY_CONFIRMATION_REQUIRED",
+  "BASELINE_OBJECT_MISSING", "CAPACITY_CHANGED", "CAPACITY_NOT_ADMITTED",
+  "CATEGORY_REGISTRY_SOURCE_INVALID", "CLI_COMMAND_INVALID", "CLI_OPTION_AMBIGUOUS", "CLI_OPTION_DUPLICATE",
+  "CLI_OPTION_INVALID", "CQL_OPERATION_FAILED", "CQL_RESULT_INCOMPLETE", "CQL_TARGET_MISMATCH",
+  "CREATION_INVENTORY_MISMATCH", "DATABASE_IDENTITY_MISMATCH", "DEMO_ASTRA_TOKEN_REQUIRED",
+  "DEVELOPER_KEYSPACE_REJECTED", "EXECUTION_CLAIM_FAILED", "EXECUTION_NOT_AUTHORIZED",
+  "EXPECTED_TARGET_FINGERPRINT_REQUIRED", "EXTERNAL_SESSION_REJECTED", "MANIFEST_SEED_MAPPING_INCOMPLETE",
+  "MUTATION_NOT_AUTHORIZED", "NAMESPACE_INVENTORY_AMBIGUOUS", "NAMESPACE_INVENTORY_FAILED",
+  "NAMESPACE_INVENTORY_INCOMPLETE", "NAMESPACE_INVENTORY_OBJECT_MISMATCH",
+  "NAMESPACE_INVENTORY_PERMISSION_UNVERIFIED", "NAMESPACE_INVENTORY_REQUIRED",
+  "OPERATIONAL_STATE_NOT_EMPTY", "PARTIAL_RECOVERY_AUTHORIZATION_REQUIRED", "PHYSICAL_SCHEMA_MISMATCH",
+  "PHYSICAL_SCHEMA_UNVERIFIED", "PROVIDER_RESPONSE_ERROR", "REGISTRY_INSERT_REJECTED",
+  "REGISTRY_PROJECTION_LOSS", "SEEDED_DOCUMENT_MISMATCH", "SEEDED_OBJECT_CARDINALITY_MISMATCH",
+  "SESSION_CLOSED", "SESSION_EVIDENCE_CHANGED", "SESSION_EVIDENCE_REQUIRED",
+  "SOURCE_PATH_ESCAPES_REPOSITORY", "SYNTHETIC_HOTEL_CONFIG_HASH_MISMATCH", "SYNTHETIC_HOTEL_ID_INVALID",
+  "SYNTHETIC_OPERATIONAL_STATE_NOT_EMPTY", "SYNTHETIC_SEED_CONTAINS_CREDENTIAL_FIELD",
+  "SYNTHETIC_SEED_CONTAINS_PERSONAL_CONTACT", "SYNTHETIC_SEED_NOT_WEB_ONLY",
+  "SYNTHETIC_SEED_USERS_NOT_EMPTY", "SYNTHETIC_WEB_CHANNEL_INVALID", "SYSTEM_CONFIG_INVALID",
+  "SYSTEM_MAPPING_INVALID", "SYSTEM_PLAYBOOK_SOURCE_INVALID", "TABLE_SCHEMA_NOT_VERSIONED",
+  "TARGET_CHANGED", "TARGET_CONTENT_UNBOUNDED", "TARGET_CONTENT_UNVERIFIED",
+  "TARGET_DOCUMENT_INSERT_FAILED", "TARGET_DOCUMENT_READ_FAILED", "TARGET_ENDPOINT_AMBIGUOUS",
+  "TARGET_ENDPOINT_INVALID", "TARGET_ENDPOINT_MUST_USE_HTTPS", "TARGET_FINGERPRINT_MISMATCH",
+  "TARGET_INSPECTION_FAILED", "TARGET_KEYSPACE_AMBIGUOUS", "TARGET_KEYSPACE_REQUIRED",
+  "TARGET_NOT_AUTHORIZED", "TARGET_NOT_EMPTY", "TARGET_OBJECT_CREATE_FAILED",
+  "UNAUTHORIZED_NAMESPACE_COLLECTION", "UNAUTHORIZED_NAMESPACE_TABLE", "VERSIONED_SOURCE_HASH_MISMATCH",
+  "VERSIONED_SOURCE_MISSING", "WRITE_PERMISSIONS_NOT_VERIFIED",
+]);
+const contractCodes = new WeakMap<object, string>();
+
 export class BaselineContractError extends Error {
   constructor(readonly code: string) {
-    super(code);
+    super(typeof code === "string" ? code : "UNEXPECTED_FAILURE");
+    if (typeof code === "string" && publicCodes.has(code)) contractCodes.set(this, code);
     this.name = "BaselineContractError";
   }
+}
+
+type CreationFailureClass = "QUERY_INVALID" | "AUTHORIZATION_DENIED" | "PROVIDER_REJECTED" |
+  "TIMEOUT" | "TRANSPORT" | "DATA_API_INTERNAL" | "UNKNOWN";
+
+// Only these protocol codes may leave the provider boundary.
+const cqlFailures = new Map<number, CreationFailureClass>([
+  [0x2000, "QUERY_INVALID"], [0x2200, "QUERY_INVALID"],
+  [0x0100, "AUTHORIZATION_DENIED"], [0x2100, "AUTHORIZATION_DENIED"],
+  [0x1100, "TIMEOUT"], [0x1200, "TIMEOUT"],
+  [0x1001, "PROVIDER_REJECTED"], [0x2300, "PROVIDER_REJECTED"], [0x2400, "PROVIDER_REJECTED"],
+]);
+const apiFailures = new Map<string, CreationFailureClass>([
+  ["UNAUTHORIZED", "AUTHORIZATION_DENIED"], ["UNAUTHENTICATED", "AUTHORIZATION_DENIED"],
+  ["FORBIDDEN", "AUTHORIZATION_DENIED"], ["LIMIT_EXCEEDED", "PROVIDER_REJECTED"],
+  ["COLLECTION_ALREADY_EXISTS", "PROVIDER_REJECTED"], ["INTERNAL_SERVER_ERROR", "DATA_API_INTERNAL"],
+  ["TIMEOUT", "TIMEOUT"],
+]);
+const transportCodes = new Set(["ECONNRESET", "ECONNREFUSED", "EPIPE", "ENOTFOUND", "EAI_AGAIN", "ENETUNREACH"]);
+
+type CreationDiagnostic = Readonly<{
+  phase: "schema";
+  object: string;
+  kind: BaselineObjectContract["kind"];
+  interface: "cql" | "data_api";
+  failureClass: CreationFailureClass;
+  providerCode: string | number | null;
+  httpStatus?: number;
+}>;
+
+// Never trust extra properties attached to an exception by a caller.
+const creationDiagnostics = new WeakMap<object, CreationDiagnostic>();
+export function sanitizedContractFailure(error: unknown) {
+  const key = typeof error === "object" && error !== null ? error : null;
+  const code = (key && contractCodes.get(key)) ?? "UNEXPECTED_FAILURE";
+  const detail = key && creationDiagnostics.get(key);
+  return { ok: false, code, ...detail };
+}
+
+function classifyCreation(kind: BaselineObjectContract["kind"], cause: unknown):
+    Pick<CreationDiagnostic, "failureClass" | "providerCode" | "httpStatus"> {
+  function own(value: unknown, key: string): unknown {
+    if (!value || typeof value !== "object") return undefined;
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    return descriptor && Object.hasOwn(descriptor, "value") ? descriptor.value : undefined;
+  }
+
+  const classes = new Set<CreationFailureClass>();
+  const codes = new Set<string | number>();
+  const name = own(cause, "name");
+  let httpStatus: number | undefined;
+  let rejected = false;
+  for (const code of [own(cause, "code"), own(own(cause, "cause"), "code")]) {
+    if (typeof code === "string" && (code === "ETIMEDOUT" || transportCodes.has(code))) {
+      classes.add(code === "ETIMEDOUT" ? "TIMEOUT" : "TRANSPORT");
+      codes.add(code);
+    }
+  }
+  if (kind === "table") {
+    const code = own(cause, "code");
+    if (typeof code === "number" && cqlFailures.has(code)) {
+      classes.add(cqlFailures.get(code)!);
+      codes.add(code);
+    }
+    if (name === "AuthenticationError") classes.add("AUTHORIZATION_DENIED");
+    if (name === "OperationTimedOutError") classes.add("TIMEOUT");
+  } else {
+    const status = own(cause, "status");
+    if (typeof status === "number" && Number.isInteger(status) && status >= 100 && status <= 599) httpStatus = status;
+    if (httpStatus === 401 || httpStatus === 403) classes.add("AUTHORIZATION_DENIED");
+    if (name === "DataAPITimeoutError" || httpStatus === 408 || httpStatus === 504) classes.add("TIMEOUT");
+    rejected = httpStatus !== undefined && httpStatus >= 400 && httpStatus < 500;
+
+    function collect(descriptor: unknown) {
+      const code = own(descriptor, "errorCode");
+      const family = own(descriptor, "family");
+      if (typeof code === "string" && apiFailures.has(code)) {
+        classes.add(apiFailures.get(code)!);
+        codes.add(code);
+      }
+      if (family === "SERVER") classes.add("DATA_API_INTERNAL");
+      if (family === "REQUEST") rejected = true;
+    }
+
+    // SDK 2.0.1 exposes errorDescriptors via a prototype getter backed by
+    // rawResponse.errors. Read the backing data without invoking the getter.
+    for (const list of [own(cause, "errorDescriptors"), own(cause, "errors"), own(own(cause, "rawResponse"), "errors")]) {
+      if (!Array.isArray(list)) continue;
+      for (let i = 0; i < list.length; i++) collect(own(list, String(i)));
+    }
+    collect(own(cause, "error"));
+  }
+  if (!classes.size && rejected) classes.add("PROVIDER_REJECTED");
+  const failureClass = classes.size === 1 ? [...classes][0] : "UNKNOWN";
+  const providerCode = classes.size === 1 && codes.size === 1 ? [...codes][0] : null;
+  return { failureClass, providerCode, httpStatus };
+}
+
+export function objectCreationFailure(name: string, cause: unknown) {
+  const error = new BaselineContractError("TARGET_OBJECT_CREATE_FAILED");
+  const object = DEMO_ASTRA_OBJECTS.find(entry => entry.name === name);
+  if (!object) return error;
+  let detail: ReturnType<typeof classifyCreation>;
+  try {
+    detail = classifyCreation(object.kind, cause);
+  } catch {
+    // A malformed provider exception (including throwing getters) is never serialized.
+    detail = { failureClass: "UNKNOWN", providerCode: null };
+  }
+  creationDiagnostics.set(error, Object.freeze({
+    phase: "schema", object: object.name, kind: object.kind,
+    interface: object.kind === "table" ? "cql" : "data_api", ...detail,
+  }));
+  return error;
 }
 
 export type PlanAction = Readonly<{

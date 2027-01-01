@@ -12,6 +12,7 @@ import {
   buildRecoveryPlan,
   computeTargetFingerprint,
   loadSeedDocuments,
+  objectCreationFailure,
   planBaseline,
   verifyBaseline,
 } from "@/lib/demoAstraBaseline/contract";
@@ -658,7 +659,7 @@ async function operationalFixture({ conditional = false, omitPoi = false, quota 
   const settings = {
     bundle: "fixture-bundle", database: String(SAAS_TARGET.databaseId), missing: false, unsafe: false,
     cqlKeyspace: String(keyspace), ttl: new Map<string, number | undefined>(),
-    rejectAt: "", indexesAfter: 73, drift: false,
+    createFailure: undefined as unknown, rejectAt: "", indexesAfter: 73, drift: false,
   };
   const present = new Set(empty ? [] : DEMO_ASTRA_OBJECTS.filter(o => !omitPoi || o.name !== "poi").map(o => o.name));
   const collections = () => DEMO_ASTRA_OBJECTS.filter(o => o.kind === "collection" && present.has(o.name));
@@ -668,7 +669,7 @@ async function operationalFixture({ conditional = false, omitPoi = false, quota 
     command: vi.fn(async (command: Record<string, unknown>): Promise<unknown> => {
       if (command.createCollection) {
         const name = (command.createCollection as { name: string }).name;
-        if (name === settings.rejectAt) return { errors: [{ message: "forbidden" }] };
+        if (name === settings.rejectAt) return settings.createFailure ?? { errors: [{ message: "forbidden" }] };
         mutations("schema");
         present.add(name);
         return { status: { ok: 1 } };
@@ -707,7 +708,7 @@ async function operationalFixture({ conditional = false, omitPoi = false, quota 
     }
     if (query.startsWith("CREATE")) {
       const name = query.match(/CREATE TABLE "default_keyspace"\."([^"]+)"/)![1];
-      if (name === settings.rejectAt) throw new Error("provider denied");
+      if (name === settings.rejectAt) throw settings.createFailure ?? new Error("provider denied");
       mutations("schema");
       present.add(name);
     }
@@ -741,6 +742,7 @@ async function operationalFixture({ conditional = false, omitPoi = false, quota 
   try {
     const { AstraDataApiBaselineAdapter: Adapter } = await import("@/lib/demoAstraBaseline/astraAdapter");
     const contract = await import("@/lib/demoAstraBaseline/contract");
+    const { formatSanitizedCliFailure: format } = await import("../../scripts/demo-astra-baseline");
     const input = { endpoint, keyspace, token: "synthetic" };
     const preview = new Adapter(input);
     const plan = await contract.planBaseline(target, preview);
@@ -751,7 +753,7 @@ async function operationalFixture({ conditional = false, omitPoi = false, quota 
     execute.mockClear();
     db.info.mockClear();
     const adapter = new Adapter(input);
-    return { adapter, review, settings, db, mutations, execute, connect, Adapter, input, present, claim, rows,
+    return { adapter, review, settings, db, mutations, execute, connect, Adapter, input, present, claim, rows, format,
       apply: (instance = adapter) => contract.applyBaseline(applyInput, instance),
       verify: () => contract.verifyBaseline(target, adapter),
       plan: () => contract.planBaseline(target, adapter) };
@@ -993,4 +995,131 @@ describe("B03 — CLI inequívoca", () => {
       expect(() => parseDemoAstraBaselineArgs(["node", "script", ...flags])).toThrow("CLI_OPTION");
     }
   });
+});
+
+describe("Diagnóstico sanitizado de creación V2", () => {
+  const secret = "AstraCS:fixture-secret password=private CREATE TABLE private_data";
+  const base = { ok: false, code: "TARGET_OBJECT_CREATE_FAILED", phase: "schema" };
+  const table = { ...base, object: "hotel_content", kind: "table", interface: "cql" };
+  const collection = { ...base, object: "poi", kind: "collection", interface: "data_api" };
+
+  it("conserva el objeto CQL fallido, la reserva y el estado parcial sin reintentar", async () => {
+    const { apply, format, settings, claim, execute, present, rows, mutations, review } =
+      await operationalFixture({ conditional: true, empty: true });
+    settings.rejectAt = "hotel_content";
+    settings.createFailure = Object.assign(new Error(secret), {
+      name: "ResponseError", code: 0x2200, query: secret, headers: { authorization: secret },
+      object: "poi", phase: "seed", interface: "data_api", failureClass: secret,
+    });
+    const failure = await apply().catch(error => error);
+    expect(failure.message).toBe(base.code);
+    expect(format(failure)).toBe(JSON.stringify({ ...table, failureClass: "QUERY_INVALID", providerCode: 0x2200 }));
+    expect(JSON.stringify(failure)).not.toContain(secret);
+    expect(claim).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("used-" + sha256Text(review.execution.authorizationRef)), { mode: 0o700 });
+    expect([...present]).toEqual(["baseline_control", "hotel_config", "category_registry", "system_playbook"]);
+    expect(execute.mock.calls.filter(([q]) => q === createTableCql("hotel_content"))).toHaveLength(1);
+    expect(mutations.mock.calls).toEqual(Array(4).fill(["schema"]));
+    expect([...rows.values()].flat()).toEqual([]);
+  });
+
+  it("detecta errores de Data API dentro de HTTP 200 y conserva la reserva de recuperación", async () => {
+    const { apply, format, settings, claim, db, mutations, Adapter, input, rows } = await operationalFixture({ omitPoi: true });
+    settings.rejectAt = "poi";
+    settings.createFailure = { status: 200, errors: [{ family: "SERVER", errorCode: "INTERNAL_SERVER_ERROR", message: secret }],
+      headers: { authorization: secret }, data: { secret } };
+    const failure = await apply().catch(error => error);
+    expect(JSON.parse(format(failure))).toEqual({ ...collection, failureClass: "DATA_API_INTERNAL",
+      providerCode: "INTERNAL_SERVER_ERROR", httpStatus: 200 });
+    expect(claim).toHaveBeenCalledTimes(1);
+    await expect(apply(new Adapter(input))).rejects.toThrow("EXECUTION_CLAIM_FAILED");
+    expect(db.command.mock.calls.filter(([command]) => command.createCollection)).toHaveLength(1);
+    expect(mutations).not.toHaveBeenCalled();
+    expect(rows.get("baseline_control")).toEqual([]);
+  });
+
+  it.each([
+    [{ code: 0x2000 }, "QUERY_INVALID", 0x2000],
+    [{ code: 0x2100 }, "AUTHORIZATION_DENIED", 0x2100],
+    [{ code: 0x1001 }, "PROVIDER_REJECTED", 0x1001],
+    [{ code: 0x1100 }, "TIMEOUT", 0x1100],
+    [{ name: "OperationTimedOutError" }, "TIMEOUT", null],
+    [{ name: "AuthenticationError" }, "AUTHORIZATION_DENIED", null],
+    [{ code: "ECONNRESET" }, "TRANSPORT", "ECONNRESET"],
+    [{ code: 987654321, message: secret }, "UNKNOWN", null],
+    [new Error("unauthorized timeout " + secret), "UNKNOWN", null],
+  ] as const)("CQL %j admite sólo códigos conocidos", (cause, failureClass, providerCode) => {
+    expect(JSON.parse(formatSanitizedCliFailure(objectCreationFailure("hotel_content", cause))))
+      .toEqual({ ...table, failureClass, providerCode });
+  });
+
+  it.each([
+    [{ status: 403, body: secret }, "AUTHORIZATION_DENIED", null, 403],
+    [{ status: 429 }, "PROVIDER_REJECTED", null, 429],
+    [{ name: "DataAPITimeoutError" }, "TIMEOUT", null, undefined],
+    [{ cause: { code: "ENOTFOUND" } }, "TRANSPORT", "ENOTFOUND", undefined],
+    [{ errorDescriptors: [{ family: "REQUEST", errorCode: "LIMIT_EXCEEDED" }] }, "PROVIDER_REJECTED", "LIMIT_EXCEEDED", undefined],
+    [{ name: "DataAPIResponseError", rawResponse: { errors: [{ family: "SERVER", errorCode: "PRIVATE_TOKEN" }] } },
+      "DATA_API_INTERNAL", null, undefined],
+    [{ status: 600, errors: [{ errorCode: "UNTRUSTED_UPPERCASE" }] }, "UNKNOWN", null, undefined],
+    [{ status: "403", error: { errorCode: secret } }, "UNKNOWN", null, undefined],
+    [{ status: 200, errors: [{ message: secret }] }, "UNKNOWN", null, 200],
+  ] as const)("Data API %j filtra los descriptores y el estado HTTP", (cause, failureClass, providerCode, httpStatus) => {
+    const output = formatSanitizedCliFailure(objectCreationFailure("poi", cause));
+    expect(JSON.parse(output)).toStrictEqual({ ...collection, failureClass, providerCode,
+      ...(httpStatus === undefined ? {} : { httpStatus }) });
+  });
+
+  it("ignora diagnósticos inyectados, nombres ajenos al manifest y getters hostiles", () => {
+    const fake = Object.assign(new BaselineContractError(base.code), { diagnostic: { ...table, providerCode: secret } });
+    const plain = JSON.stringify({ ok: false, code: base.code });
+    expect(formatSanitizedCliFailure(fake)).toBe(plain);
+    expect(formatSanitizedCliFailure(objectCreationFailure(secret, { status: 403 }))).toBe(plain);
+    const failure = objectCreationFailure("poi", { get errorDescriptors() { throw new Error(secret); } });
+    Object.assign(failure, { diagnostic: { ...collection, object: secret }, headers: secret, stack: secret, toJSON: () => secret });
+    expect(JSON.parse(formatSanitizedCliFailure(failure))).toStrictEqual({ ...collection, failureClass: "UNKNOWN", providerCode: null });
+    expect(formatSanitizedCliFailure(new BaselineContractError("CQL_OPERATION_FAILED")))
+      .toBe('{"ok":false,"code":"CQL_OPERATION_FAILED"}');
+  });
+});
+
+describe("OBS-01 — identidad interna del código CLI", () => {
+  it.each(["variable", "throwing", "coercible"] as const)("ignora code manipulado (%s)", mode => {
+    const failure = objectCreationFailure("hotel_content", { code: 0x2200 });
+    const hook = vi.fn(() => "PRIVATE_TOKEN");
+    const getter = vi.fn()
+      .mockImplementationOnce(() => {
+        if (mode === "throwing") throw new Error("PRIVATE_TOKEN");
+        return "TARGET_OBJECT_CREATE_FAILED";
+      })
+      .mockReturnValue("PRIVATE_TOKEN");
+    Object.defineProperty(failure, "code", mode === "coercible"
+      ? { value: { toString: hook, toJSON: hook } }
+      : { get: getter });
+    expect(JSON.parse(formatSanitizedCliFailure(failure))).toStrictEqual({
+      ok: false, code: "TARGET_OBJECT_CREATE_FAILED", phase: "schema", object: "hotel_content",
+      kind: "table", interface: "cql", failureClass: "QUERY_INVALID", providerCode: 0x2200,
+    });
+    expect(getter).not.toHaveBeenCalled();
+    expect(hook).not.toHaveBeenCalled();
+  });
+
+  it("rechaza códigos no contractuales aunque sean mayúsculas", () => {
+    expect(formatSanitizedCliFailure(new BaselineContractError("PRIVATE_TOKEN")))
+      .toBe('{"ok":false,"code":"UNEXPECTED_FAILURE"}');
+  });
+});
+
+describe("OBS-02 — evidencia de proveedor", () => {
+  it("descarta el código CQL heredado", () => {
+    const failure = objectCreationFailure("hotel_content", Object.create({ code: 0x2200 }));
+    expect(JSON.parse(formatSanitizedCliFailure(failure))).toMatchObject({ failureClass: "UNKNOWN", providerCode: null });
+  });
+
+  it.each([["FORBIDDEN", "TIMEOUT"], ["TIMEOUT", "FORBIDDEN"]])(
+    "rechaza descriptores contradictorios %s y %s", (first, second) => {
+      const failure = objectCreationFailure("poi", {
+        errorDescriptors: [{ errorCode: first }, { errorCode: second }],
+      });
+      expect(JSON.parse(formatSanitizedCliFailure(failure))).toMatchObject({ failureClass: "UNKNOWN", providerCode: null });
+    });
 });
