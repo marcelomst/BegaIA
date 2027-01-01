@@ -20001,3 +20001,45 @@ runtime_boxes_audit:
 - El índice conserva la autoridad de publicación. La validación y la recuperación comparten la interpretación de la identidad física. La selección de versiones comprueba la ocupación y protege la versión activa frente a publicaciones pendientes o fallidas.
 - B01, B02_R1, B03 y la conciliación de validaciones quedaron resueltos. Pasaron 539/539 pruebas en 24 suites, sin omisiones, y 41/41 controles independientes. TypeScript y los controles de diferencias antes y después del commit pasaron.
 - La simulación publicó y recuperó 25/25 documentos de `hotel999`, de un fragmento cada uno. No hubo conexión a Astra, embeddings ni ingestión reales. Siguen pendientes la acreditación operacional, la promoción, el rollback y el cutover. Los [límites y trabajos diferidos](docs/development/demo-astra-baseline.md#consumidores-kb-en-astra-v2) se mantienen en el contrato.
+
+---
+
+### INFRA-DEMO-SAAS-ASTRA-BOOTSTRAP-OBSERVABILITY-01
+
+01/01/2027 · `existing_repo_change` · `hito_plus_evolucion`
+
+El adaptador Astra V2, el contrato y la CLI administrativa conservan un
+[diagnóstico sanitizado de creación](docs/development/demo-astra-baseline.md#diagnóstico-de-creación-de-objetos)
+para `TARGET_OBJECT_CREATE_FAILED`. El manifest identifica el objeto y su tipo.
+La clasificación usa evidencia estructurada sin ampliar permisos ni añadir reintentos.
+
+```yaml
+technical_commit: present
+commit_hash: 848cca05c822b7bd6248b3290a8aa29988a9c82b
+commit_parent: 3743e9678ddc201c159b5e90d6ba2919bb99e6bf
+commit_subject: "fix(infra): preserve sanitized Astra bootstrap object creation diagnostics"
+technical_push: confirmed
+remote: origin
+remote_ref: refs/heads/main
+guardian_verdict: valid
+canonicality_impact: fortalece
+runtime_map_refresh_required: false
+provider_root_cause: UNKNOWN
+remote_failure_resolved: false
+real_provisioning_suspended: true
+real_recovery_authorized: false
+commercial_readiness: NOT_ACCREDITED
+```
+
+**Validación local de Guardian.** OBS-01 y OBS-02 resueltos. Con proveedor
+simulado pasaron 138/138 pruebas en tres suites (128 de baseline, 2 de generación
+KB y 8 de compilación de plantillas), sin omisiones, y 20/20 controles independientes.
+TypeScript y los controles de diferencias previos y posteriores al commit pasaron.
+La auditoría no se conectó a Astra ni ejecutó una recuperación real.
+
+**Contexto histórico de AGPT, sin reverificación en este hito.** La creación
+se interrumpió en `BegaIA_SaaS` con 4 objetos existentes, 14 faltantes, 24 índices
+físicos, 0 registros de seed y sin marcador. La autorización inicial se consumió.
+La recuperación incremental era viable según el contrato. El aprovisionamiento
+sigue suspendido y la recuperación real requiere autorización independiente.
+Falta obtener evidencia operacional para determinar la causa raíz.

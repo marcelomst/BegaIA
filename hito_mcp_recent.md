@@ -10,54 +10,60 @@ No reemplaza el historial completo.
 
 recent_hitos_count: 10
 
-## 1. KB-DEMO-SAAS-CONSUMER-COMPATIBILITY-FIX-01
+## 1. INFRA-DEMO-SAAS-ASTRA-BOOTSTRAP-OBSERVABILITY-01
+
+- `existing_repo_change` / `hito_plus_evolucion`. Commit técnico `848cca05c822b7bd6248b3290a8aa29988a9c82b` y push confirmado en `origin/main`.
+- Diagnóstico sanitizado de `TARGET_OBJECT_CREATE_FAILED` en el bootstrap Astra V2. Pasaron 138/138 pruebas locales y 20/20 controles independientes.
+- Causa remota `UNKNOWN`, aprovisionamiento suspendido y recuperación real sin autorización. [Evidencia local y contexto histórico](hito_mcp.md#infra-demo-saas-astra-bootstrap-observability-01).
+
+## 2. KB-DEMO-SAAS-CONSUMER-COMPATIBILITY-FIX-01
 
 - `existing_repo_change` / `hito_plus_evolucion`. Commit técnico `f316b8d26cc13dbfa890bd0f82d9fc296ed4ea55` y push confirmado en `origin/main`.
 - Compatibilidad local de consumidores KB con Astra V2. El índice de versiones conserva la autoridad de publicación y se exige identidad física para la recuperación pública.
 - 539/539 pruebas y 25/25 documentos publicados y recuperados en simulación. KB operacional y readiness comercial sin acreditar. [Evidencia y límites](hito_mcp.md#kb-demo-saas-consumer-compatibility-fix-01).
 
-## 2. INFRA-DEMO-SAAS-ASTRA-BOOTSTRAP-ADAPTATION-01
+## 3. INFRA-DEMO-SAAS-ASTRA-BOOTSTRAP-ADAPTATION-01
 
 - `existing_repo_change` / `hito_plus_evolucion`. Commit técnico `ea9950c906e212082ccc3961a90a7f0e2404092f` y push confirmado en `origin/main`.
 - Bootstrap V2 local para `BegaIA_SaaS` con nueve colecciones, nueve tablas, 33 registros sintéticos, autorización de uso único, control de capacidad y recuperación no destructiva.
 - 110/110 pruebas aprobadas en local. Cuota desconocida y aprovisionamiento real sin autorización. [Evidencia del bootstrap V2](hito_mcp.md#infra-demo-saas-astra-bootstrap-adaptation-01).
 
-## 3. KB-DEMO-SAAS-CANONICAL-SOURCE-PARITY-01
+## 4. KB-DEMO-SAAS-CANONICAL-SOURCE-PARITY-01
 
 - `existing_repo_change` / `solo_hito`. Commit técnico `2fb13fb1b5e7930a45575cad96c1f315fec7c25c` y push confirmado en `origin/main`.
 - Twin se incorpora a la configuración sintética de `hotel999` para uso visual. Su disponibilidad para reservas sigue diferida.
 - 32/32 pruebas aprobadas. Vista previa local con el handler POST real y persistencia simulada. Sin acreditación de KB operacional ni de Demo SaaS Cloud.
 - La generación de 25 documentos no habilita su ingestión automática. [Huellas, evidencia y resoluciones BR1–BR4](hito_mcp.md#kb-demo-saas-canonical-source-parity-01).
 
-## 4. SEC-SAAS-CONFIG-READ-AUTHZ-01
+## 5. SEC-SAAS-CONFIG-READ-AUTHZ-01
 
 - `existing_repo_change` / `hito_plus_evolucion`. Commit técnico `6f440d0a8929c14beaaccd7af342c4a02651a51c` y push confirmado en `origin/main`.
 - Acceso por hotel, proyección sin credenciales almacenadas y actualización selectiva. Se conserva el esquema de roles.
 - El Asistente Técnico informó 135 pruebas en 15 archivos. Guardian verificó 122 en 15 archivos y reportó 7 focales de eventos. Persistencia simulada y serialización offline, sin acreditación operacional en Astra.
 - AGPT autorizó una base documental con tres personalizaciones locales excluidas. [Evidencia, límites y conciliación](hito_mcp.md#sec-saas-config-read-authz-01).
 
-## 5. PIPELINE-GRAPH-CREATE-LATERAL-CLOSURE-01
+## 6. PIPELINE-GRAPH-CREATE-LATERAL-CLOSURE-01
 
 - `existing_repo_change` / `hito_plus_evolucion`. Commit técnico `ff0de8c508260f8600e2978ce79872240d580b18` y push confirmado.
 - FIX04 pasó 285/285 pruebas. Los cuatro recorridos distinguieron disponibilidad de Wi-Fi e inclusión en tarifa, conservaron seis facetas en T1 y retomaron Create en T2.
 - Autoría focal de `mhFlowGraph.plan` (34/34). Sigue abierto `missing_original_prompt_key` en C2/E2. Graph global desactivado y causalidad formal SIN-RDA sin establecer.
 - [Matriz operacional y límites](hito_mcp.md#pipeline-graph-create-lateral-closure-01).
 
-## 6. LAB-SIN-RDA-06-ORIGINAL-PREP
+## 7. LAB-SIN-RDA-06-ORIGINAL-PREP
 
 - Clasificación: `external_operational_change` / `experimental_evidence_validation` / `solo_hito`. Commit, hash y push técnicos: `not_applicable`.
 - El original SIN V2 acreditado permitió revisar el intento preservado. Un revisor independiente no ciego respaldó la admisión lateral y la conservación propuesta. Se cumplieron los 17 predicados.
 - El bloque formal RDA permanece idéntico, con veredicto `indeterminate`. Siguen pendientes la fuente hotelera y la atribución causal exclusiva. Sin habilitación operacional ni extensión de custodia.
 - [Balance, referencias y limitaciones](hito_mcp.md#lab-sin-rda-06-original-prep).
 
-## 7. OPS-EXPERIMENTAL-EVIDENCE-PROFILES-CUTOVER-01
+## 8. OPS-EXPERIMENTAL-EVIDENCE-PROFILES-CUTOVER-01
 
 - Clasificación: `external_operational_change` / `operating_environment_cutover` / `solo_hito`. Commit, hash y push técnicos: `not_applicable`.
 - El 25/12/2026, Guardian validó la recuperación de ambos perfiles al estado aprobado con soporte para `experimental_evidence_validation`. El rollback volvió a ser aplicable y quedó sin ejecutar.
 - Los perfiles conservan `gpt-6.2-sol / low`. La validación favorable se limita a `gpt-6.3-astra / medium`. Se preservan los rechazos incorrectos históricos y la causa sigue indeterminada.
 - [Huellas, pruebas y limitaciones](hito_mcp.md#ops-experimental-evidence-profiles-cutover-01).
 
-## 8. GOV-EXPERIMENTAL-EVIDENCE-CLOSURE-01
+## 9. GOV-EXPERIMENTAL-EVIDENCE-CLOSURE-01
 
 - Clasificación: `existing_repo_change` / `hito_plus_evolucion`.
 - Commit técnico: `6e5d71688338448d3ee4da7e146b6486274cc33a`. Push confirmado en `origin/main`.
@@ -65,18 +71,10 @@ recent_hitos_count: 10
 - AH debe autorizar acciones, datos y custodia antes de cada operación. AGPT autoriza la admisión documental. El veredicto de evidencia carece de efecto habilitante operacional.
 - [Requisitos de evidencia y límites de activación](hito_mcp.md#gov-experimental-evidence-closure-01).
 
-## 9. SIN-RDA-DEVELOPER-EVIDENCE-01
+## 10. SIN-RDA-DEVELOPER-EVIDENCE-01
 
 - Clasificación: `existing_repo_change` / `hito_plus_evolucion`.
 - Commit técnico: `0e9d175cac1ec7a1cbf5cadc82790b7e135c91ca`. Push confirmado en `origin/main`.
 - La vista Developer reúne evidencia offline por intento. AH aprobó la admisión documental excepcional del intento preservado de LAB-06 hasta `2026-12-31T00:00:00-03:00`. El derivado se publicó en un destino privado separado.
 - Se verificaron la conformidad con la regla y la continuidad. En ese momento quedaron pendientes el original propio para la revisión semántica, la fuente hotelera independiente para la revisión factual y la atribución causal exclusiva. Veredicto `indeterminate`, autorización operacional `false`.
 - [Validación de custodia y límites de LAB-06](hito_mcp.md#sin-rda-developer-evidence-01).
-
-## 10. EXP-SIN-RDA-TURN-LIFECYCLE-01
-
-- Clasificación: `existing_repo_change` / `hito_plus_evolucion`.
-- Commit técnico: `84fa344707dfb6108503e007ffe948400f1dc8b5`. Push confirmado en `origin/main`.
-- Observación optativa del ciclo Web y reconciliación offline por intento. LAB-06 acreditó paridad T0–T2, retorno a Create en T2 y continuidad de seis facetas. El estado intermedio fue derivado y S1 se tomó antes de T2.
-- Exclusividad operacional sin verificar. Atribución causal y evaluación integrada SIN–RDA pendientes. `operationalAuthorization: false`.
-- [Evidencia y límites de LAB-06](hito_mcp.md#exp-sin-rda-turn-lifecycle-01).

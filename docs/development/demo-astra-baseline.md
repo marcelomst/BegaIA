@@ -4,7 +4,11 @@
 
 **Estado al 31/12/2026.** Contrato local de [INFRA-DEMO-SAAS-ASTRA-BOOTSTRAP-ADAPTATION-01](../../hito_mcp.md#infra-demo-saas-astra-bootstrap-adaptation-01),
 commit técnico `ea9950c906e212082ccc3961a90a7f0e2404092f`. Las pruebas usaron
-simulaciones. El aprovisionamiento real sigue pendiente y sin autorización.
+simulaciones.
+
+**Estado al 01/01/2027.** El aprovisionamiento real sigue suspendido tras
+una interrupción. La causa remota permanece en `UNKNOWN` y la recuperación
+real carece de autorización. Véanse el [diagnóstico y sus límites](#diagnóstico-de-creación-de-objetos).
 
 ## Destino exclusivo
 
@@ -174,3 +178,52 @@ inspecciona el destino en lectura y expone las precondiciones pendientes.
    verificar el resultado antes de considerar cualquier promoción.
 
 El contrato local no acredita aislamiento real, cutover ni disponibilidad comercial.
+
+## Diagnóstico de creación de objetos
+
+El [hito de observabilidad](../../hito_mcp.md#infra-demo-saas-astra-bootstrap-observability-01)
+(`848cca05c822b7bd6248b3290a8aa29988a9c82b`) conserva el código público
+`TARGET_OBJECT_CREATE_FAILED` cuando falla la creación durante la fase `schema`.
+
+| Campo | Regla de interpretación |
+| --- | --- |
+| Objeto y tipo | Proceden exclusivamente del manifest V2 versionado. |
+| Interfaz | `cql` o `data_api`. |
+| `failureClass` | `QUERY_INVALID`, `AUTHORIZATION_DENIED`, `PROVIDER_REJECTED`, `TIMEOUT`, `TRANSPORT`, `DATA_API_INTERNAL` o `UNKNOWN`. |
+| `providerCode` | Sólo códigos del proveedor expresamente permitidos. En los demás casos, `null`. |
+| Estado HTTP | Si está disponible, sólo se admite un entero entre 100 y 599. Un HTTP 200 puede acompañar un error interno de Data API. |
+
+El adaptador lee propiedades propias de datos y datos de respaldo compatibles
+con el SDK local `@datastax/astra-db-ts@2.0.1`. Ante evidencia desconocida,
+ambigua o contradictoria devuelve `failureClass: UNKNOWN` y `providerCode: null`,
+independientemente del orden de los descriptores. La clase por sí sola no
+acredita la causa raíz.
+
+El diagnóstico es inmutable. La CLI identifica los errores mediante un
+`WeakMap` interno, sin confiar en propiedades públicas manipulables, ejecutar
+getters externos ni realizar conversiones arbitrarias. Sólo emite códigos
+públicos permitidos y usa `UNEXPECTED_FAILURE` para errores desconocidos.
+La salida excluye secretos, credenciales, cabeceras, mensajes arbitrarios del
+proveedor, CQL privado y cuerpos de solicitudes o respuestas.
+
+### Evidencia y límites de recuperación
+
+**Contexto previo aportado por AGPT.** Al interrumpirse la creación en
+`BegaIA_SaaS` se registraron 4 objetos existentes, 14 faltantes, 24 índices
+físicos, 0 registros de seed y marcador ausente. La autorización inicial quedó
+consumida. Ese estado permitía considerar la recuperación incremental según
+el contrato. Este hito no volvió a verificar el destino.
+
+**Validación local.** Las pruebas usaron un proveedor simulado. La compatibilidad
+local con el SDK no acredita interoperabilidad real ni resuelve el fallo remoto.
+Se conservan los esquemas, el orden de creación, la política vectorial, el seed
+de 33 registros, sus fuentes y huellas, el plan y los controles de capacidad.
+El fallo detiene la ejecución. Se mantienen la reserva persistente de uso único,
+la protección contra mutaciones directas y la escritura final del marcador.
+El diagnóstico no añade permisos, mutaciones ni reintentos automáticos.
+
+**Pendiente.** Falta obtener evidencia operacional y determinar la causa raíz
+(`UNKNOWN`). El aprovisionamiento sigue suspendido. La recuperación real exige
+verificar las condiciones operacionales y obtener una autorización independiente.
+Siguen pendientes la finalización y verificación del aprovisionamiento. Este
+cambio no habilita promoción, cutover ni uso comercial.
