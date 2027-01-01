@@ -12,7 +12,7 @@ vi.mock('@/lib/astra/connection', () => {
                 capturedFilter = { ...(filter || {}) };
                 capturedOptions = { ...(options || {}) };
                 return {
-                    toArray: async () => [{ text: 'chunk-1' }, { text: 'chunk-2' }],
+                    toArray: async () => [{ ...filter, originalName: 'amenities_list.es.txt', text: 'chunk-1' }, { ...filter, originalName: 'amenities_list.es.txt', text: 'chunk-2' }],
                 } as any;
             },
         })),
@@ -36,7 +36,7 @@ vi.mock('@/lib/categories/resolveCategory', () => {
                     extra_ignored: 'x',
                 },
             },
-            lang: 'en',
+            lang: opts.desiredLang, publishedVersion: 'v4',
         })),
     };
 });
@@ -68,7 +68,7 @@ describe('searchFromAstra: merges registry/overrides filters and topK', () => {
         expect(capturedFilter.category).toBe('amenities');
         expect(capturedFilter.promptKey).toBe('ev_charging');
         expect(capturedFilter.version).toBe('v4');
-        // userLang 'es' + no filters.targetLang → base mantiene 'es' al estar soportado; resolved.lang ('en') no fuerza cambio
+        // La publicación debe corresponder al idioma de la búsqueda.
         expect(capturedFilter.targetLang).toBe('es');
         // status no existe en metadata vectorial y no debe romper retrieval aunque registry lo declare
         expect((capturedFilter as any).status).toBeUndefined();
@@ -86,7 +86,7 @@ const scope = { hotelId: "a", category: "amenities", promptKey: "amenities_list"
 const route = { category: scope.category, promptKey: scope.promptKey };
 const terminal = {
     hotelId: "a", categoryId: "amenities/amenities_list", enabled: true, router: route,
-    retriever: { topK: 7, filters: {} }, lang: "es",
+    retriever: { topK: 7, filters: {} }, lang: "es", publishedVersion: "v4",
 };
 const focal = { createLateral: true };
 const resolver = vi.mocked(resolveCategoryForHotel);
@@ -164,9 +164,12 @@ describe("FIX04 terminal authorization", () => {
         expect(capturedFilter).toEqual({ hotelId: "a", category: "amenities", targetLang: "pt" });
     });
 
-    it("F04-57 ordinary resolution failure still uses base filters", async () => {
+    it("F04-57 ordinary resolution failure cannot bypass audience and version checks", async () => {
         resolver.mockRejectedValueOnce(new Error("offline"));
+        expect(await searchFromAstra("wifi", "a", route, "es")).toEqual([]);
+        expect(capturedFilter).toBeNull();
+        resolver.mockResolvedValueOnce(terminal);
         expect(await searchFromAstra("wifi", "a", route, "es")).toEqual(["chunk-1", "chunk-2"]);
-        expect(capturedFilter).toEqual(scope);
+        expect(capturedFilter).toEqual({ ...scope, version: "v4" });
     });
 });

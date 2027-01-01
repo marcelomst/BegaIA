@@ -135,7 +135,8 @@ it.each(["search", "invoke"] as const)("T16 %s failure remains technical", async
 });
 
 it("T18 T19 foreign config and system content do not prove a hotel fact", async () => {
-  fixtures.find.mockImplementation((name, query) => name === "hotel_content" && query.hotelId === "system"
+  fixtures.find.mockImplementation((name, query) => name === "hotel_version_index" && query.hotelId === "system"
+    ? {...query, currentVersion:"v4"} : name === "hotel_content" && query.hotelId === "system"
     ? { ...query, body: "Hay wifi gratis" } : null);
   fixtures.search.mockResolvedValue(["Hay wifi gratis"]);
   const run = await produce("wifi", {}, "a", { hotelId: "b", amenities: { tags: ["wifi"] } });
@@ -203,9 +204,10 @@ it.each([
 async function useRealSearch(source: "registry" | "override" | "second", filterHotel: string) {
   const { searchFromAstra } = await vi.importActual<typeof import("@/lib/retrieval")>("@/lib/retrieval");
   fixtures.search.mockImplementation(searchFromAstra);
-  fixtures.vectorFind.mockReturnValue({ toArray: async () => [{ text: "Wi-Fi incluido" }] });
+  fixtures.vectorFind.mockImplementation(query => ({ toArray: async () => [{ ...query, originalName: "amenities_list.es.txt", text: "Wi-Fi incluido" }] }));
   let overrides = 0;
   fixtures.find.mockImplementation((name, query) => {
+    if (name === "hotel_version_index") return { ...query, currentVersion: "v4" };
     const filters = { hotelId: filterHotel, version: "v4" };
     if (name === "category_registry" && source === "registry") return { ...query, retrieverFilters: filters };
     if (name === "category_overrides" && (source === "override" || (source === "second" && ++overrides === 2)))
@@ -231,11 +233,14 @@ it("F02 allows matching filters on the real producer path", async () => {
     expect.objectContaining({ limit: 6 }));
 });
 
-it("F02 preserves the legacy filter merge outside the lateral", async () => {
+it("F02 rejects cross-tenant overrides outside the lateral and preserves same-hotel merge", async () => {
   await useRealSearch("override", "b");
   const kb = await answerWithKnowledge({ hotelId: "a", question: "wifi" });
   expect(kb).not.toHaveProperty("lateral");
-  expect(fixtures.vectorFind).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ hotelId: "b" }), expect.anything());
+  expect(fixtures.vectorFind).not.toHaveBeenCalled();
+  await useRealSearch("override", "a");
+  await answerWithKnowledge({ hotelId: "a", question: "wifi" });
+  expect(fixtures.vectorFind).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ hotelId: "a", version: "v4" }), expect.anything());
 });
 
 it("F01 abstains on qualified or opposing hotel notes", async () => {
@@ -454,6 +459,7 @@ it.each([
   const args = wifiArgs();
   let reads = 0;
   fixtures.find.mockImplementation((name, query) => {
+    if (name === "hotel_version_index") return { ...query, currentVersion: "v4" };
     if (name === "category_registry") return { ...query, enabled: true, ...(++reads === 2 ? registry : {}) };
     if (name === "category_overrides") return { ...query, enabled: true, ...(reads === 2 ? override : {}) };
     return null;
@@ -509,7 +515,7 @@ it.each([
 ] satisfies [string, string, Config["amenities"], string, string][])("%s real terminal retrieval", async (id, hotelId, amenities, lang, text) => {
   await useRealSearch("override", hotelId);
   const docs = id.startsWith("F04-37") ? ["Wi-Fi incluido"] : [];
-  fixtures.vectorFind.mockReturnValue({ toArray: async () => docs });
+  fixtures.vectorFind.mockImplementation(query => ({ toArray: async () => docs.map(text => ({ ...query, originalName: "amenities_list." + lang + ".txt", text })) }));
   const args = { ...wifiArgs(amenities, hotelId), desiredLang: lang };
   const kb = await answerWithKnowledge(args);
   expect(consumeLateral(kb, args.lateral, hotelId, lang)).toBe("accepted");
@@ -541,6 +547,7 @@ it.each([false, true])("F04-46/12 parking redirect, terminal changed=%s", async 
   await useRealSearch("registry", "a");
   const ids: string[] = [];
   fixtures.find.mockImplementation((name, query) => {
+    if (name === "hotel_version_index") return { ...query, currentVersion: "v4" };
     if (name !== "category_overrides") return null;
     ids.push(query.categoryId);
     return { ...query, routerOverridePromptKey: changed && ids.length === 3 ? "amenities_list" : "parking" };
@@ -553,7 +560,7 @@ it.each([false, true])("F04-46/12 parking redirect, terminal changed=%s", async 
   } else {
     expect((await pending).verdict).toBe("accepted");
     expect(fixtures.vectorFind).toHaveBeenCalledExactlyOnceWith({
-      hotelId: "a", category: "amenities", promptKey: "parking", targetLang: "es",
+      hotelId: "a", category: "amenities", promptKey: "parking", targetLang: "es", version: "v4",
     }, expect.anything());
   }
   expect(ids).toEqual(["amenities/amenities_list", "amenities/parking", "amenities/parking"]);
@@ -561,7 +568,7 @@ it.each([false, true])("F04-46/12 parking redirect, terminal changed=%s", async 
 
 it("F04-47 concurrent hotels retain independent facts and filters", async () => {
   await useRealSearch("registry", "a");
-  fixtures.find.mockResolvedValue(null);
+  fixtures.find.mockImplementation((name,query) => name === "hotel_version_index" ? {...query,currentVersion:"v4"} : null);
   const args = [wifiArgs(), wifiArgs({ notes: "No hay Wi-Fi." }, "hotel_b")];
   const results = await Promise.all(args.map(async a => {
     const kb = await answerWithKnowledge(a);

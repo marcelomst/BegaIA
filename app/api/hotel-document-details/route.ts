@@ -1,3 +1,5 @@
+import { kbAccess, denied } from "@/lib/categories/normalizeCategoryRegistry";
+import { normalizePlaybook } from "@/lib/astra/systemPlaybook";
 // Path: /root/begasist/app/api/hotel-document-details/route.ts
 import { NextRequest, NextResponse } from "next/server";
 import { getHotelAstraCollection, getAstraDB } from "@/lib/astra/connection";
@@ -12,7 +14,10 @@ import type { ChunkResult } from "@/types/chunk";
 export async function GET(req: NextRequest) {
   try {
     const { searchParams } = new URL(req.url);
-    const hotelId = searchParams.get("hotelId") || "hotel999";
+    const hotelId = searchParams.get("hotelId");
+    const access = await kbAccess(req, hotelId);
+    if (access.status !== 200) return denied(access.status);
+    if (!hotelId) return denied(403);
     const version = searchParams.get("version") || "v1";
 
     if (hotelId === "system") {
@@ -30,9 +35,12 @@ export async function GET(req: NextRequest) {
         const q: any = { promptKey, version };
         const cursor = await spb.find(q).limit(1);
         const arr = await cursor.toArray();
-        doc = arr?.[0]?.document ?? null;
+        doc = arr?.[0] ?? null;
       }
 
+      doc = normalizePlaybook(doc);
+      if (doc && ((id && String(doc._id) !== id) || (promptKey && doc.promptKey !== promptKey) ||
+          (searchParams.has("version") && doc.version !== version))) return denied(403);
       if (!doc) {
         return NextResponse.json({ chunks: [] }, { status: 200 });
       }
@@ -62,6 +70,7 @@ export async function GET(req: NextRequest) {
       .find({ hotelId, originalName, version })
       .toArray();
 
+    if (chunks.some((d: any) => d.hotelId !== hotelId || d.originalName !== originalName || d.version !== version)) return denied(403);
     const mapped = chunks.map((r: any, idx: number) => ({
       index: idx,
       category: r.category ?? null,
@@ -75,8 +84,7 @@ export async function GET(req: NextRequest) {
     }));
 
     return NextResponse.json({ chunks: mapped }, { status: 200 });
-  } catch (e: any) {
-    console.error("hotel-document-details error:", e);
-    return NextResponse.json({ error: e?.message ?? "server error" }, { status: 500 });
+  } catch {
+    return NextResponse.json({ error: "Document unavailable" }, { status: 500 });
   }
 }

@@ -1,9 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import fs from "node:fs/promises";
-import path from "node:path";
-import os from "node:os";
-
+import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
+  documentWrite: vi.fn(),
   getCassandraClientMock: vi.fn(),
   insertedTextDocs: [] as any[],
   insertedVectorDocs: [] as any[],
@@ -13,7 +10,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@langchain/openai", () => ({
   OpenAIEmbeddings: class {
     async embedQuery() {
-      return Array(5).fill(0.1);
+      return Array(1536).fill(0.1);
     }
   },
 }));
@@ -23,13 +20,9 @@ vi.mock("@/lib/astra/connection", () => ({
   getHotelAstraCollection: vi.fn(),
   getAstraDB: () => ({
     collection: (name: string) => {
+      if (name === "hotel_version_index") return { findOne: async () => null };
       if (name === "hotel_text_collection") {
-        return {
-          insertOne: async (doc: any) => {
-            mocks.insertedTextDocs.push(doc);
-            return { insertedId: "text-1" };
-          },
-        };
+        return { insertOne: mocks.documentWrite };
       }
       if (name === "category_registry") {
         return {
@@ -42,6 +35,7 @@ vi.mock("@/lib/astra/connection", () => ({
         };
       }
       return {
+        findOne: async () => null,
         insertOne: async (doc: any) => {
           mocks.insertedVectorDocs.push(doc);
           return { insertedId: doc._id };
@@ -58,31 +52,30 @@ vi.mock("@/lib/astra/connection", () => ({
 import { loadDocumentFileForHotel } from "@/lib/retrieval";
 
 describe("retrieval version consistency", () => {
-  let tmpDir = "";
-
   beforeEach(async () => {
     mocks.insertedTextDocs.length = 0;
     mocks.insertedVectorDocs.length = 0;
     mocks.registryDocs.length = 0;
     mocks.getCassandraClientMock.mockReset();
-    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "kb-version-"));
-  });
-
-  afterEach(async () => {
-    if (tmpDir) await fs.rm(tmpDir, { recursive: true, force: true });
+    mocks.getCassandraClientMock.mockReturnValue({
+      execute: vi.fn().mockResolvedValue({ rows: [] }),
+      batch: vi.fn(async (statements) => {
+        for (const {query, params} of statements) {
+          expect(query).toContain('"hotel_text_collection"');
+          expect(query).toContain('("hotelId","originalName",version,"chunkIndex",id,author,"targetLang","textPart","uploadedAt",uploader)');
+          const [hotelId,originalName,version,chunkIndex,id,author,targetLang,textPart,uploadedAt,uploader] = params;
+          mocks.insertedTextDocs.push({hotelId,originalName,version,chunkIndex,id,author,targetLang,textPart,uploadedAt,uploader});
+        }
+      }),
+      shutdown: vi.fn(),
+    });
   });
 
   it("vectoriza hotel_content existente con la misma versión fuente y metadata trazable", async () => {
-    const filePath = path.join(tmpDir, "arrivals_transport.es.txt");
-    await fs.writeFile(
-      filePath,
-      "Aeropuertos cercanos: MVD y PDP. Transfer privado, taxi y bus disponibles.",
-      "utf8"
-    );
-
+    const textContent = "Aeropuertos cercanos: MVD y PDP. Transfer privado, taxi y bus disponibles.";
     const result = await loadDocumentFileForHotel({
       hotelId: "hotel999",
-      filePath,
+      textContent,
       originalName: "arrivals_transport.es.txt",
       enforcedCategory: "retrieval_based",
       enforcedPromptKey: "arrivals_transport",
@@ -115,6 +108,15 @@ describe("retrieval version consistency", () => {
     });
     expect(mocks.insertedVectorDocs[0].text).toContain("MVD");
     expect(mocks.insertedVectorDocs[0].text).toContain("PDP");
-    expect(mocks.getCassandraClientMock).not.toHaveBeenCalled();
+    expect(mocks.getCassandraClientMock).toHaveBeenCalledTimes(1);
+    const client = mocks.getCassandraClientMock.mock.results[0].value;
+    expect(client.execute).toHaveBeenCalledWith(expect.stringContaining('WHERE "hotelId"=? AND "originalName"=? AND version=?'),
+      ["hotel999", "arrivals_transport.es.txt", "v4"], {prepare:true});
+    expect(client.batch).toHaveBeenCalledWith([expect.objectContaining({query:expect.stringMatching(/^INSERT INTO/)})], {prepare:true,logged:true});
+    expect(mocks.documentWrite).not.toHaveBeenCalled();
+    expect(mocks.insertedTextDocs[0]).toMatchObject({chunkIndex:0,textPart:textContent});
+    expect(mocks.insertedVectorDocs[0].originalName).toBe(mocks.insertedTextDocs[0].originalName);
+    expect(mocks.insertedVectorDocs[0].$vector).toHaveLength(1536);
+    expect(mocks.insertedVectorDocs[0].text).toBe(textContent);
   });
 });

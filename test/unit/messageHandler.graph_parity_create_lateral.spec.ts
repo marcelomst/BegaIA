@@ -1268,7 +1268,7 @@ it.each([
   ["F04-04", { router: { category: "amenities", promptKey: "parking" } }, "redirect_rejected"],
   ["F04-05", { lang: "en" }, "language_mismatch"],
   ["F04-06", { retriever: { filters: { targetLang: "en" }, topK: 6 } }, "retrieval_scope_mismatch"],
-  ["F04-38", {}, null],
+  ["F04-38", { publishedVersion: "v4" }, null],
 ] as const)("%s real retrieval Handler/Graph parity", async (_, patch, reason) => {
   const { searchFromAstra } = await vi.importActual<typeof import("@/lib/retrieval")>("@/lib/retrieval");
   astra.open.mockResolvedValue({ find: astra.vectorFind });

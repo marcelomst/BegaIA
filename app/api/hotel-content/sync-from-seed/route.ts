@@ -1,12 +1,11 @@
+import { kbAccess, denied, readRegistry, publicCategory } from "@/lib/categories/normalizeCategoryRegistry";
 import { NextRequest, NextResponse } from "next/server";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-import { getAstraDB } from "@/lib/astra/connection";
-import { upsertHotelContent, normalizeVersionToTag } from "@/lib/astra/hotelContent";
-import { setCurrentVersionInIndex } from "@/lib/astra/hotelVersionIndex";
+import { persistTextPublication } from "@/lib/astra/hotelVersionIndex";
 import type { HotelContent } from "@/types/hotelContent";
-import { verifyJWT } from "@/lib/auth/jwt";
+
 import { getBaseTemplateFromCode } from "@/lib/prompts/sourceOfTruth";
 
 function normalize(v: string | null | undefined) {
@@ -31,37 +30,22 @@ function extractTitle(body: string | undefined): string | undefined {
 }
 
 export async function POST(req: NextRequest) {
-    // Auth: header x-admin-key o cookie (panel)
-    const search = new URL(req.url).searchParams;
-    const hdrKey = normalize(req.headers.get("x-admin-key"));
-    const qpKey = normalize(search.get("x-admin-key") || search.get("admin_key") || search.get("adminKey"));
-    const providedKey = hdrKey || qpKey;
-    const envKey = normalize(process.env.ADMIN_API_KEY);
-    const headerAuthOk = !!envKey && providedKey === envKey;
-
-    let cookieAuthOk = false;
-    const token = req.cookies.get("token")?.value;
-    if (token) {
-        const payload = await verifyJWT(token);
-        cookieAuthOk = !!payload;
-    }
-    if (!headerAuthOk && !cookieAuthOk) {
-        return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
     const body = await req.json().catch(() => ({}));
     const hotelId: string = (body?.hotelId || "").trim();
+    const access = await kbAccess(req, hotelId);
+    if (access.status !== 200) return denied(access.status);
+    if (!hotelId) return denied(403);
     const categoryId: string = (body?.categoryId || "").trim();
     const lang: string = (body?.lang || "es").trim().toLowerCase();
     // Default: marcar la versión como current salvo que explícitamente se envíe setCurrent=false
     const setCurrent: boolean = body?.setCurrent !== false;
-    let version: string = (body?.version || "v1").toString();
-    version = normalizeVersionToTag(version);
 
     if (!hotelId || !categoryId || !categoryId.includes("/")) {
         return NextResponse.json({ error: "hotelId y categoryId requeridos" }, { status: 400 });
     }
     const [category, promptKey] = categoryId.split("/");
+    const registry = await readRegistry(categoryId).catch(() => false as const);
+    if (registry === false || !publicCategory(categoryId, registry)) return denied(403);
 
     let template: { title?: string; body?: string } | null = null;
     // 1) Fuente de verdad en código: templates.ts
@@ -85,43 +69,7 @@ export async function POST(req: NextRequest) {
         }
     }
 
-    // 3) Fallback DB/CQL category_registry
-    if (!template) {
-        const db = await getAstraDB();
-        const col = db.collection("category_registry");
-        try {
-            const doc: any = await col.findOne({ categoryId });
-            if (doc?.templates) {
-                const tpl = typeof doc.templates === "string" ? JSON.parse(doc.templates) : doc.templates;
-                template = tpl?.[lang] ?? null;
-            }
-        } catch (e: any) {
-            const msg = String(e?.message || e);
-            if (!/Collection does not exist/i.test(msg)) {
-                return NextResponse.json({ error: msg }, { status: 500 });
-            }
-            // CQL fallback mínimo
-            try {
-                const { getCassandraClient } = await import("@/lib/astra/connection");
-                const client = getCassandraClient();
-                const rs = await client.execute(
-                    `SELECT templates FROM "${process.env.ASTRA_DB_KEYSPACE}"."category_registry" WHERE "categoryId"=? LIMIT 1`,
-                    [categoryId],
-                    { prepare: true }
-                );
-                const row = rs.first();
-                if (row) {
-                    let templates: any = row.get("templates");
-                    if (typeof templates === "string") {
-                        try { templates = JSON.parse(templates); } catch { }
-                    }
-                    template = templates?.[lang] ?? null;
-                }
-            } catch {
-                // ignore
-            }
-        }
-    }
+    template ??= registry?.templates?.[lang] ?? null;
 
     const effectiveBody = template?.body;
     const effectiveTitle = template?.title;
@@ -129,28 +77,16 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: `Template inexistente para ${categoryId} (${lang}).` }, { status: 404 });
     }
 
-    const record: HotelContent = {
+    const record: Omit<HotelContent, "version"> = {
         hotelId,
         category,
         promptKey,
         lang,
-        version,
         type: inferType(category, promptKey),
         title: effectiveTitle || extractTitle(effectiveBody),
         body: effectiveBody,
     };
 
-    const up = await upsertHotelContent(record);
-
-    if (setCurrent) {
-        await setCurrentVersionInIndex({
-            hotelId,
-            category,
-            promptKey,
-            lang,
-            currentVersion: version,
-        });
-    }
-
-    return NextResponse.json({ ok: true, hotelContentId: up.id, version: up.versionTag || version });
+    const result = await persistTextPublication(record, body.version, setCurrent);
+    return NextResponse.json(result.body, { status: result.status });
 }

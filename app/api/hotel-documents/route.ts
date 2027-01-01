@@ -1,3 +1,5 @@
+import { kbAccess, denied } from "@/lib/categories/normalizeCategoryRegistry";
+import { normalizePlaybook } from "@/lib/astra/systemPlaybook";
 // Path: /root/begasist/app/api/hotel-documents/route.ts
 import { NextRequest, NextResponse } from "next/server";
 import { getAstraDB, getHotelAstraCollection } from "@/lib/astra/connection";
@@ -20,7 +22,10 @@ type UIRow = {
 };
 
 export async function GET(req: NextRequest) {
-  const hotelId = req.nextUrl.searchParams.get("hotelId") || "hotel999";
+  const hotelId = req.nextUrl.searchParams.get("hotelId");
+  const access = await kbAccess(req, hotelId);
+  if (access.status !== 200) return denied(access.status);
+  if (!hotelId) return denied(403);
 
   try {
     // 🟦 SYSTEM: listar desde `system_playbook`
@@ -29,7 +34,9 @@ export async function GET(req: NextRequest) {
       const sysCol = db.collection("system_playbook");
       const docs = await (await sysCol.find({}, { limit: 500 })).toArray();
 
-      const rows: UIRow[] = (docs || []).map((d: any) => {
+      const normalized = docs.map(normalizePlaybook);
+      if (normalized.some(d => !d)) return denied(403);
+      const rows: UIRow[] = normalized.map((d: any) => {
         const promptKey = d.promptKey ?? null;
         // Evitamos 1970 devolviendo null si no hay fecha
         const uploadedAt: string | null = d.uploadedAt ?? null;
@@ -58,6 +65,7 @@ export async function GET(req: NextRequest) {
     const collection = getHotelAstraCollection<any>(hotelId);
     const allDocs = await collection.find({ hotelId }).toArray();
 
+    if (allDocs.some(d => d.hotelId !== hotelId)) return denied(403);
     const byKey = new Map<string, UIRow>();
     for (const doc of allDocs as any[]) {
       const originalName: string = doc.originalName || "(sin nombre)";
@@ -101,8 +109,7 @@ export async function GET(req: NextRequest) {
     });
 
     return NextResponse.json({ docs: rows }, { status: 200 });
-  } catch (err: any) {
-    console.error("❌ /api/hotel-documents error:", err?.message || err);
-    return NextResponse.json({ docs: [], error: err?.message || "unexpected_error" }, { status: 500 });
+  } catch {
+    return NextResponse.json({ error: "Document unavailable" }, { status: 500 });
   }
 }

@@ -15,6 +15,7 @@ export interface CategoryTemplates {
 export interface CategoryRegistry {
     /** ID lógico único: "<category>/<promptKey>" */
     categoryId: string;
+    audience?: "internal" | "public";
 
     /** Nombre legible o etiqueta (ej. "EV Charging") */
     name?: string;

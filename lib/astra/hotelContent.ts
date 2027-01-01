@@ -1,4 +1,5 @@
 // Path: /root/begasist/lib/astra/hotelContent.ts
+import { absentCollection, cqlRecord, queryKB } from "@/lib/categories/normalizeCategoryRegistry";
 import { getAstraDB, getCassandraClient } from "./connection";
 import type { HotelContent } from "@/types/hotelContent";
 
@@ -46,6 +47,17 @@ const COLLECTION_NAME = "hotel_content";
  * Devuelve el `_id` generado por Astra y metadatos de versión normalizados.
  */
 export async function upsertHotelContent(doc: HotelContent) {
+  if (!/^v?[0-9]+$/.test(String(doc.version))) throw new Error("Invalid KB version");
+  const { getCurrentVersionFromIndex, assertPublicationMatch } = await import("./hotelVersionIndex");
+  const active = await getCurrentVersionFromIndex(doc.hotelId, doc.category, doc.promptKey, doc.lang);
+  if (active && normalizeVersionToTag(active.currentVersion) === normalizeVersionToTag(doc.version)) {
+    throw new Error("Active KB version protected");
+  }
+  const prior = await getHotelContent(doc.hotelId, doc.category, doc.promptKey, doc.lang, doc.version);
+  if (prior && (prior.body !== doc.body || prior.title !== doc.title || prior.type !== doc.type)) {
+    throw new Error("KB content version occupied");
+  }
+  await assertPublicationMatch(doc);
   const col = getAstraDB().collection<HotelContentDb>(COLLECTION_NAME);
   const now = new Date().toISOString();
 
@@ -63,10 +75,13 @@ export async function upsertHotelContent(doc: HotelContent) {
 
   try {
     const existing = await col.findOne(filter);
+    if (existing && Object.entries(filter).some(([key,value]) => existing[key as keyof typeof existing] !== value)) {
+      throw new Error("KB record identity mismatch");
+    }
 
     if (existing) {
       await col.updateOne(
-        { _id: existing._id },
+        { ...filter, _id: existing._id },
         {
           $set: {
             ...doc,
@@ -104,55 +119,62 @@ export async function upsertHotelContent(doc: HotelContent) {
     }
     return { id: inserted._id, versionTag, versionNumber, created: true };
   } catch (e: any) {
-    const msg = String(e?.message || e);
-    const shouldFallback = /Collection does not exist/i.test(msg)
-      || /Only columns defined/i.test(msg)
-      || /unknown columns/i.test(msg);
-    if (!shouldFallback) throw e;
+    if (!absentCollection(e)) throw e;
     // Fallback CQL: upsert por PK lógica
     const client = getCassandraClient();
-    await client.execute(
-      `INSERT INTO "${process.env.ASTRA_DB_KEYSPACE}"."hotel_content"
-       ("hotelId", category, "promptKey", lang, version, body, "createdAt", title, type, "updatedAt")
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        doc.hotelId,
-        doc.category,
-        doc.promptKey,
-        doc.lang,
-        versionTag,
-        doc.body ?? null,
-        now,
-        (doc as any).title ?? null,
-        doc.type ?? null,
-        now,
-      ],
-      { prepare: true }
-    );
+    try {
+      await client.execute(
+        `INSERT INTO "${process.env.ASTRA_DB_KEYSPACE}"."hotel_content"
+         ("hotelId", category, "promptKey", lang, version, body, "createdAt", title, type, "updatedAt")
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          doc.hotelId,
+          doc.category,
+          doc.promptKey,
+          doc.lang,
+          versionTag,
+          doc.body ?? null,
+          now,
+          (doc as any).title ?? null,
+          doc.type ?? null,
+          now,
+        ],
+        { prepare: true }
+      );
+    } finally { await client.shutdown(); }
     // En CQL no hay _id; devolvemos sin id
     return { id: undefined as any, versionTag, versionNumber, created: true };
   }
 }
 
-export async function getHotelContent(
-  hotelId: string,
-  category: string,
-  promptKey: string,
-  lang: string,
-  version: string | number
-) {
-  const col = getAstraDB().collection<HotelContentDb>(COLLECTION_NAME);
-  return col.findOne({ hotelId, category, promptKey, lang, version });
+async function contentRows(hotelId: string, category: string, promptKey: string, lang: string,
+    version?: string | number, list = false, id?: string) {
+  const scope = { hotelId, category, promptKey, lang };
+  const key = { ...scope, ...(version == null ? {} : { version }), ...(id ? { _id: id } : {}) };
+  let rows;
+  try {
+    const col = (await getAstraDB()).collection(COLLECTION_NAME);
+    const one = list ? null : await col.findOne(key);
+    rows = list ? await col.find(scope).toArray() : one ? [one] : [];
+  } catch (error) {
+    if (!absentCollection(error)) throw error;
+    if (id || (!list && version == null)) return [];
+    const result = await queryKB(
+      `SELECT * FROM "${process.env.ASTRA_DB_KEYSPACE}"."hotel_content"
+       WHERE "hotelId"=? AND category=? AND "promptKey"=? AND lang=?${list ? "" : " AND version=?"}`,
+      list ? Object.values(scope) : [...Object.values(scope), String(version)]);
+    rows = result.map(row => cqlRecord(row, [...Object.keys(scope), "version", "body", "title", "type", "createdAt", "updatedAt"]));
+  }
+  if (rows.some(row => Object.entries(scope).some(([k,v]) => row[k] !== v) ||
+      (id && row._id !== id) || (version != null && String(row.version) !== String(version)))) throw new Error("Content identity mismatch");
+  return rows.filter(row => list || id || version != null || row.version == null) as HotelContentDb[];
 }
 
-export async function listHotelContentVersions(
-  hotelId: string,
-  category: string,
-  promptKey: string,
-  lang: string
-) {
-  const col = getAstraDB().collection<HotelContentDb>(COLLECTION_NAME);
-  return col
-    .find({ hotelId, category, promptKey, lang })
-    .toArray();
+export async function getHotelContent(hotelId: string, category: string, promptKey: string, lang: string,
+    version?: string | number, id?: string) {
+  return (await contentRows(hotelId, category, promptKey, lang, version, false, id))[0] ?? null;
+}
+
+export function listHotelContentVersions(hotelId: string, category: string, promptKey: string, lang: string) {
+  return contentRows(hotelId, category, promptKey, lang, undefined, true);
 }

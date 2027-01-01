@@ -1,12 +1,12 @@
+import { kbAccess, denied } from "@/lib/categories/normalizeCategoryRegistry";
 // Path: /root/begasist/app/api/hotel-content/list/route.ts
 import { NextRequest, NextResponse } from "next/server";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-import { verifyJWT } from "@/lib/auth/jwt";
+
 import { listHotelContentVersions, normalizeVersionToTag, normalizeVersionToNumber } from "@/lib/astra/hotelContent";
 import { getCurrentVersionFromIndex } from "@/lib/astra/hotelVersionIndex";
-import { getAstraDB } from "@/lib/astra/connection";
 
 function normalize(v: string | null | undefined) {
     return (v ?? "").trim().replace(/^"([\s\S]*)"$/, "$1").replace(/^'([\s\S]*)'$/, "$1");
@@ -38,32 +38,10 @@ function simpleLineDiff(a: string, b: string) {
 
 export async function GET(req: NextRequest) {
     const search = new URL(req.url).searchParams;
-    const hdrKey = normalize(req.headers.get("x-admin-key"));
-    const qpKey = normalize(search.get("x-admin-key") || search.get("admin_key") || search.get("adminKey"));
-    const providedKey = hdrKey || qpKey;
-    const envKey = normalize(process.env.ADMIN_API_KEY);
-    const headerAuthOk = !!envKey && providedKey === envKey;
-
-    let jwtPayload: any = null;
-    const cookieToken = normalize(req.cookies.get("token")?.value);
-    const authHeader = normalize(req.headers.get("authorization"));
-    const bearerToken = authHeader.toLowerCase().startsWith("bearer ")
-        ? normalize(authHeader.slice(7))
-        : "";
-
-    if (cookieToken) {
-        jwtPayload = await verifyJWT(cookieToken);
-    }
-    if (!jwtPayload && bearerToken) {
-        jwtPayload = await verifyJWT(bearerToken);
-    }
-
-    const cookieOrBearerAuthOk = !!jwtPayload;
-    if (!headerAuthOk && !cookieOrBearerAuthOk) {
-        return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
     const hotelId = normalize(search.get("hotelId"));
+    const access = await kbAccess(req, hotelId);
+    if (access.status !== 200) return denied(access.status);
+    if (!hotelId) return denied(403);
     const rawCategoryId = normalize(search.get("categoryId"));
     const lang = normalize(search.get("lang") || "es").toLowerCase();
     const includeDiff = normalize(search.get("diff") || "") === '1';
@@ -79,6 +57,7 @@ export async function GET(req: NextRequest) {
         return NextResponse.json({ ok: true, hotelId, categoryId: rawCategoryId, lang, versions: [] });
     }
 
+    if (all.some(d => d.hotelId !== hotelId || d.category !== category || d.promptKey !== promptKey || d.lang !== lang)) return denied(403);
     // Ordenar por versionNumber asc
     all.sort((a: any, b: any) => {
         const av = normalizeVersionToNumber(a.versionTag || a.version);

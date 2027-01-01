@@ -1,12 +1,12 @@
+import { kbAccess, denied, readRegistry, pickTemplate } from "@/lib/categories/normalizeCategoryRegistry";
 import { NextRequest, NextResponse } from "next/server";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-import { getAstraDB, getCassandraClient } from "@/lib/astra/connection";
 import { getHotelConfig } from "@/lib/config/hotelConfig.server";
 import { getCurrentVersionFromIndex } from "@/lib/astra/hotelVersionIndex";
-import { normalizeVersionToTag } from "@/lib/astra/hotelContent";
-import { verifyJWT } from "@/lib/auth/jwt";
+import { getHotelContent, normalizeVersionToTag } from "@/lib/astra/hotelContent";
+
 import { getBaseTemplateFromCode } from "@/lib/prompts/sourceOfTruth";
 import { buildHydrationContext } from "@/lib/kb/hydrationContext";
 
@@ -15,34 +15,11 @@ function normalize(v: string | null | undefined) {
 }
 
 export async function GET(req: NextRequest) {
-    // Auth: header x-admin-key o cookie (panel)
     const search = new URL(req.url).searchParams;
-    const hdrKey = normalize(req.headers.get("x-admin-key"));
-    const qpKey = normalize(search.get("x-admin-key") || search.get("admin_key") || search.get("adminKey"));
-    const providedKey = hdrKey || qpKey;
-    const envKey = normalize(process.env.ADMIN_API_KEY);
-    const headerAuthOk = !!envKey && providedKey === envKey;
-
-    let jwtPayload: any = null;
-    const cookieToken = normalize(req.cookies.get("token")?.value);
-    const authHeader = normalize(req.headers.get("authorization"));
-    const bearerToken = authHeader.toLowerCase().startsWith("bearer ")
-        ? normalize(authHeader.slice(7))
-        : "";
-
-    if (cookieToken) {
-        jwtPayload = await verifyJWT(cookieToken);
-    }
-    if (!jwtPayload && bearerToken) {
-        jwtPayload = await verifyJWT(bearerToken);
-    }
-
-    const cookieOrBearerAuthOk = !!jwtPayload;
-    if (!headerAuthOk && !cookieOrBearerAuthOk) {
-        return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
     const hotelId = normalize(search.get("hotelId"));
+    const access = await kbAccess(req, hotelId);
+    if (access.status !== 200) return denied(access.status);
+    if (!hotelId) return denied(403);
     const rawCategoryId = normalize(search.get("categoryId"));
     const lang = normalize(search.get("lang") || "es").toLowerCase();
     const versionRaw = normalize(search.get("version") || "");
@@ -57,121 +34,12 @@ export async function GET(req: NextRequest) {
     }
     const [category, promptKey] = rawCategoryId.split("/");
 
-    const db = await getAstraDB();
-    const col = db.collection("hotel_content");
-    const regCol = db.collection("category_registry");
-
-    // Determinar visibilidad solicitante: staff (técnicos, managers, recepción) vs invitados
-    // Regla: recepción (roleLevel 20) y superiores pueden ver "internal"; invitados (>=30) no.
-    const roleLevel = Number(jwtPayload?.roleLevel ?? NaN);
-    const isStaff = headerAuthOk || (cookieOrBearerAuthOk && Number.isFinite(roleLevel) && roleLevel < 30);
-
-    async function getCategoryAudience(): Promise<string | undefined> {
-        try {
-            const reg = await regCol.findOne({ categoryId: `${category}/${promptKey}` });
-            if (reg && typeof reg.audience === "string") return reg.audience as string;
-        } catch {
-            // ignore and fallback to seeds
-        }
-        try {
-            const fs = await import("fs");
-            const path = await import("path");
-            const file = path.resolve(process.cwd(), "seeds/category_registry.json");
-            if (fs.existsSync(file)) {
-                const raw = fs.readFileSync(file, "utf8");
-                const list = JSON.parse(raw) as Array<any>;
-                const entry = list.find((x) => x?.categoryId === `${category}/${promptKey}`);
-                if (entry && typeof entry.audience === "string") return entry.audience as string;
-            }
-        } catch {
-            // ignore
-        }
-        return undefined;
-    }
-
-    function isAudienceAllowed(audience?: string): boolean {
-        if (!audience) return true; // por defecto pública
-        if (audience === "internal") return !!isStaff;
-        // futuros: "staff" / "private" etc.
-        return true;
-    }
-
-    async function tryGetHotelContentDoc() {
-        try {
-            // Resolver versión
-            let versionTag: string | undefined;
-            if (versionRaw) {
-                versionTag = normalizeVersionToTag(versionRaw);
-            } else {
-                try {
-                    const idx = await getCurrentVersionFromIndex(hotelId, category, promptKey, lang);
-                    if (idx?.currentVersion) {
-                        versionTag = normalizeVersionToTag(idx.currentVersion as any);
-                    }
-                } catch (_) { /* ignore index errors, fallback to scan */ }
-            }
-
-            if (versionTag) {
-                const doc = await col.findOne({ hotelId, category, promptKey, lang, version: versionTag });
-                if (doc) return { doc, versionTag } as const;
-            }
-
-            // Sin versión o no encontrada → agarrar la mayor por versionNumber/versionTag
-            const all = await col.find({ hotelId, category, promptKey, lang }).toArray();
-            if (all && all.length) {
-                const best = all.reduce((acc: any, cur: any) => {
-                    const a = (acc?.versionNumber ?? parseInt(String(acc?.versionTag || "").replace(/^v/i, ""), 10)) || 0;
-                    const b = (cur?.versionNumber ?? parseInt(String(cur?.versionTag || "").replace(/^v/i, ""), 10)) || 0;
-                    return b > a ? cur : acc;
-                });
-                if (best) return { doc: best, versionTag: best.versionTag || best.version } as const;
-            }
-            return null;
-        } catch (e: any) {
-            const msg = String(e?.message || e);
-            if (!/Collection does not exist/i.test(msg)) throw e;
-
-            // Fallback CQL
-            const client = getCassandraClient();
-            if (versionRaw) {
-                const v = normalizeVersionToTag(versionRaw);
-                const rs = await client.execute(
-                    `SELECT title, body, version FROM "${process.env.ASTRA_DB_KEYSPACE}"."hotel_content" 
-           WHERE "hotelId"=? AND category=? AND "promptKey"=? AND lang=? AND version=? LIMIT 1`,
-                    [hotelId, category, promptKey, lang, v],
-                    { prepare: true }
-                );
-                const row = rs.first();
-                if (row) return { doc: { title: row.get("title"), body: row.get("body"), version: row.get("version") }, versionTag: row.get("version") } as const;
-            }
-            // sin versión → traer el último según versión textual (heurística)
-            const rs2 = await client.execute(
-                `SELECT title, body, version FROM "${process.env.ASTRA_DB_KEYSPACE}"."hotel_content" 
-         WHERE "hotelId"=? AND category=? AND "promptKey"=? AND lang=?`,
-                [hotelId, category, promptKey, lang],
-                { prepare: true }
-            );
-            const rows = rs2.rows || [];
-            if (rows.length) {
-                const best = rows.reduce((acc, cur) => {
-                    const a = parseInt(String(acc.get("version") || "").replace(/^v/i, ""), 10) || 0;
-                    const b = parseInt(String(cur.get("version") || "").replace(/^v/i, ""), 10) || 0;
-                    return b > a ? cur : acc;
-                });
-                if (best) return { doc: { title: best.get("title"), body: best.get("body"), version: best.get("version") }, versionTag: best.get("version") } as const;
-            }
-            return null;
-        }
-    }
-
-    // 1) Intentar hotel_content
-    const hotelRes = await tryGetHotelContentDoc();
-    const audience = await getCategoryAudience();
-    if (!isAudienceAllowed(audience)) {
-        return NextResponse.json({ error: "Forbidden (audience)" }, { status: 403 });
-    }
-    if (hotelRes?.doc) {
-        const d: any = hotelRes.doc;
+    const reg = await readRegistry(rawCategoryId).catch(() => false as const);
+    if (reg === false) return denied(403);
+    const version = versionRaw || (await getCurrentVersionFromIndex(hotelId, category, promptKey, lang))?.currentVersion;
+    const d = await getHotelContent(hotelId, category, promptKey, lang, version ?? undefined);
+    if (versionRaw && !d) return NextResponse.json({ error: "No encontrado" }, { status: 404 });
+    if (d) {
         // Hydratar con hotel_config
         const cfg = await safeGetHotelConfig(hotelId);
         const cfg2 = enrichConfigForHydration(cfg, `${category}/${promptKey}`);
@@ -202,7 +70,7 @@ export async function GET(req: NextRequest) {
             hotelId,
             categoryId: `${category}/${promptKey}`,
             lang,
-            version: hotelRes.versionTag,
+            version: normalizeVersionToTag(d.version),
             content: { title: d.title || null, body: d.body || null },
             hydrated: hydrated?.content || null,
             hydrationMeta: hydrated?.meta || null,
@@ -211,100 +79,28 @@ export async function GET(req: NextRequest) {
         });
     }
 
-    // 2) Fallback a category_registry
-    try {
-        const reg: any = await regCol.findOne({ categoryId: `${category}/${promptKey}` });
-        let templates: any = reg?.templates || {};
-        if (typeof templates === "string") {
-            try { templates = JSON.parse(templates); } catch { }
-        }
-        if (!isAudienceAllowed(reg?.audience)) {
-            return NextResponse.json({ error: "Forbidden (audience)" }, { status: 403 });
-        }
-        const picked = pickTemplate(templates, lang);
-        if (picked) {
-            // Hydratar con hotel_config
-            const cfg = await safeGetHotelConfig(hotelId);
-            const cfg2 = enrichConfigForHydration(cfg, `${category}/${promptKey}`);
-            const hydrated = hydrateContent({ title: picked.tpl?.title || null, body: picked.tpl?.body || null }, cfg2, `${category}/${promptKey}`, picked.lang, runtimeContext);
-            return NextResponse.json({
-                ok: true,
-                source: "registry",
-                hotelId,
-                categoryId: `${category}/${promptKey}`,
-                lang: picked.lang,
-                version: null,
-                content: { title: picked.tpl?.title || null, body: picked.tpl?.body || null },
-                hydrated: hydrated?.content || null,
-                hydrationMeta: hydrated?.meta || null,
-                isFallback: true,
-                availableTemplateLangs: picked.availableLangs,
-            });
-        }
-        // Si no hay entry en DB, caer al seed local
-        return await localSeedFallback({ hotelId, category, promptKey, lang, runtimeContext });
-    } catch (e: any) {
-        const msg = String(e?.message || e);
-        if (!/Collection does not exist/i.test(msg)) {
-            return NextResponse.json({ error: msg }, { status: 500 });
-        }
-        // CQL fallback
-        const client = getCassandraClient();
-        const rs = await client.execute(
-            `SELECT templates FROM "${process.env.ASTRA_DB_KEYSPACE}"."category_registry" WHERE "categoryId"=? LIMIT 1`,
-            [`${category}/${promptKey}`],
-            { prepare: true }
-        );
-        const row = rs.first();
-        let templates: any = row?.get("templates") || {};
-        if (typeof templates === "string") {
-            try { templates = JSON.parse(templates); } catch { }
-        }
-        if (!isAudienceAllowed(undefined)) {
-            return NextResponse.json({ error: "Forbidden (audience)" }, { status: 403 });
-        }
-        const picked = pickTemplate(templates, lang);
-        if (picked) {
-            const cfg = await safeGetHotelConfig(hotelId);
-            const cfg2 = enrichConfigForHydration(cfg, `${category}/${promptKey}`);
-            const hydrated = hydrateContent({ title: picked.tpl?.title || null, body: picked.tpl?.body || null }, cfg2, `${category}/${promptKey}`, picked.lang, runtimeContext);
-            return NextResponse.json({
-                ok: true,
-                source: "registry",
-                hotelId,
-                categoryId: `${category}/${promptKey}`,
-                lang: picked.lang,
-                version: null,
-                content: { title: picked.tpl?.title || null, body: picked.tpl?.body || null },
-                hydrated: hydrated?.content || null,
-                hydrationMeta: hydrated?.meta || null,
-                isFallback: true,
-                availableTemplateLangs: picked.availableLangs,
-            });
-        }
-        // Sin resultados en DB/CQL → seed local
-        return await localSeedFallback({ hotelId, category, promptKey, lang, runtimeContext });
+    const picked = pickTemplate(reg?.templates, lang);
+    if (picked) {
+        // Hydratar con hotel_config
+        const cfg = await safeGetHotelConfig(hotelId);
+        const cfg2 = enrichConfigForHydration(cfg, `${category}/${promptKey}`);
+        const hydrated = hydrateContent({ title: picked.tpl?.title || null, body: picked.tpl?.body || null }, cfg2, `${category}/${promptKey}`, picked.lang, runtimeContext);
+        return NextResponse.json({
+            ok: true,
+            source: "registry",
+            hotelId,
+            categoryId: `${category}/${promptKey}`,
+            lang: picked.lang,
+            version: null,
+            content: { title: picked.tpl?.title || null, body: picked.tpl?.body || null },
+            hydrated: hydrated?.content || null,
+            hydrationMeta: hydrated?.meta || null,
+            isFallback: true,
+            availableTemplateLangs: picked.availableLangs,
+        });
     }
-}
-
-function pickTemplate(templates: any, requestedLang: string): { lang: string; tpl: any; availableLangs: string[] } | null {
-    if (!templates) return null;
-    if (typeof templates === "string") {
-        try { templates = JSON.parse(templates); } catch { return null; }
-    }
-    if (Array.isArray(templates)) return null; // inválido: esperamos objeto por idioma
-    if (typeof templates !== "object") return null;
-
-    // Filtrar sólo claves plausibles de idioma (es, en, pt, es-AR, en-US, etc.) y valores objeto
-    const allKeys = Object.keys(templates || {});
-    const langKeyRe = /^[a-z]{2}(?:-[A-Z]{2})?$/;
-    const validKeys = allKeys.filter((k) => langKeyRe.test(k) && templates[k] && typeof templates[k] === "object");
-    if (validKeys.length === 0) return null;
-
-    const preferredOrder = Array.from(new Set([requestedLang, requestedLang.toLowerCase(), "es", "en", "pt", ...validKeys]));
-    const chosen = preferredOrder.find((k) => validKeys.includes(k));
-    if (!chosen) return null;
-    return { lang: chosen, tpl: templates[chosen], availableLangs: validKeys };
+    // Si no hay entry en DB, caer al seed local
+    return await localSeedFallback({ hotelId, category, promptKey, lang, runtimeContext });
 }
 
 async function localSeedFallback(args: { hotelId: string; category: string; promptKey: string; lang: string; runtimeContext?: any }) {
@@ -373,7 +169,8 @@ type Content = { title: string | null; body: string | null };
 
 async function safeGetHotelConfig(hotelId: string) {
     try {
-        return await getHotelConfig(hotelId);
+        const cfg = await getHotelConfig(hotelId);
+        return cfg?.hotelId === hotelId ? cfg : null;
     } catch {
         return null;
     }

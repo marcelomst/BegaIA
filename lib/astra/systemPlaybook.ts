@@ -29,6 +29,14 @@ export type SystemPlaybookDoc = {
 
 const COLL = "system_playbook";
 
+export function normalizePlaybook(row: any): SystemPlaybookDoc | null {
+  const doc = row?.document ?? row;
+  if (!doc || typeof doc.text !== "string" || !doc.promptKey ||
+      [row, doc].some(item => item.hotelId != null && item.hotelId !== "system") ||
+      ["promptKey", "version", "langIso1", "_id"].some(k => row[k] != null && row[k] !== doc[k])) return null;
+  return doc;
+}
+
 /** Obtiene el último doc por promptKey (+ opcional langIso1), según uploadedAt desc. */
 export async function getSystemPlaybookByPromptKey(
   promptKey: string,
@@ -41,7 +49,8 @@ export async function getSystemPlaybookByPromptKey(
 
   const cursor = await c.find(filter, { sort: { uploadedAt: -1 }, limit: 1 });
   const docs = await cursor.toArray();
-  return (docs?.[0] as any)?.document ?? null;
+  const doc = normalizePlaybook(docs[0]);
+  return doc?.promptKey === promptKey && (!langIso1 || doc.langIso1 === langIso1) ? doc : null;
 }
 
 /** Obtiene varios playbooks a la vez. Devuelve un map { key: doc|null } */
@@ -63,8 +72,8 @@ export async function getSystemPlaybooks(
 
   // nos quedamos con el más nuevo por promptKey
   for (const row of rows as any[]) {
-    const doc = row?.document as SystemPlaybookDoc | undefined;
-    if (!doc?.promptKey) continue;
+    const doc = normalizePlaybook(row);
+    if (!doc || !keys.includes(doc.promptKey) || (langIso1 && doc.langIso1 !== langIso1)) continue;
     const k = doc.promptKey;
     if (!result[k]) result[k] = doc;
   }
@@ -83,7 +92,7 @@ export async function getNextVersionForSystemPlaybook(
 
   let maxV = 0;
   for (const row of all as any[]) {
-    const v = (row?.document?.version || "") as string;
+    const v = normalizePlaybook(row)?.version ?? "";
     const m = v.match(/^v(\d+)$/i);
     if (m) {
       const n = parseInt(m[1], 10);
@@ -105,10 +114,5 @@ export async function upsertSystemPlaybookDoc(doc: SystemPlaybookDoc) {
 }
 
 export async function getLatestPlaybook(params: { promptKey: string; langIso1: string }): Promise<SystemPlaybookDoc | null> {
-  const { promptKey, langIso1 } = params;
-  const db = getAstraDB();
-  const c = db.collection<SystemPlaybookDoc>(COLL);
-  const cursor = await c.find({ promptKey, langIso1 }, { sort: { uploadedAt: -1 }, limit: 1 });
-  const docs = await cursor.toArray();
-  return (docs?.[0] as any)?.document ?? null;
+  return getSystemPlaybookByPromptKey(params.promptKey, params.langIso1);
 }

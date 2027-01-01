@@ -1,3 +1,4 @@
+import { kbAccess } from "@/lib/categories/normalizeCategoryRegistry";
 // /pages/api/upload-hotel-document.ts
 
 import type { NextApiRequest, NextApiResponse } from "next";
@@ -40,7 +41,7 @@ export const config = {
  * - file: el archivo a subir
  * - hotelId: ID del hotel
  * - uploader: nombre del uploader (opcional, por defecto "anon")
- * - metadata opcional: category, author, description, promptKey, notes
+ * - category y promptKey requeridos para publicación, author, description y notes opcionales
  */
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== "POST") {
@@ -48,121 +49,109 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     return;
   }
 
+  const hint = req.headers["x-hotel-id"];
+  const access = await kbAccess(req, typeof hint === "string" ? hint : undefined);
+  if (access.status !== 200) return res.status(access.status).json({ error: "Unauthorized" });
   const form = new IncomingForm({ keepExtensions: true });
 
-  form.parse(req, async (err, fields, files) => {
-    if (err) {
-      res.status(500).json({ error: "Form parse error", details: err });
+  const uploads: string[] = [];
+  try {
+    const [fields, files] = await form.parse(req);
+    for (const group of Object.values(files)) {
+      for (const item of group ?? []) uploads.push(item.filepath);
+    }
+    if (uploads.length !== 1) return res.status(400).json({ error: "One file required" });
+    const file = Array.isArray(files.file) ? files.file[0] : files.file;
+    if (!file) {
+      res.status(400).json({ error: "No file uploaded" });
       return;
     }
-    try {
-      const file = Array.isArray(files.file) ? files.file[0] : files.file;
-      if (!file) {
-        res.status(400).json({ error: "No file uploaded" });
-        return;
-      }
-      const hotelIdRaw = Array.isArray(fields.hotelId) ? fields.hotelId[0] : fields.hotelId;
-      if (!hotelIdRaw || typeof hotelIdRaw !== "string") {
-        res.status(400).json({ error: "Missing or invalid hotelId" });
-        return;
-      }
-      const hotelId: string = hotelIdRaw;
-      const uploader = Array.isArray(fields.uploader) ? fields.uploader[0] : fields.uploader || "anon";
-      const originalName = (file as any).originalFilename || (file as any).newFilename;
-      const filePath = (file as any).filepath || (file as any).path;
-      const mimeType = (file as any).mimetype ?? "";
+    const hotelIdRaw = Array.isArray(fields.hotelId) ? fields.hotelId[0] : fields.hotelId;
+    if (!hotelIdRaw || typeof hotelIdRaw !== "string") {
+      res.status(400).json({ error: "Missing or invalid hotelId" });
+      return;
+    }
+    const hotelId: string = hotelIdRaw;
+    if ([fields.hotelId, fields.category, fields.promptKey].some(f => Array.isArray(f) && f.length !== 1)
+        || (await kbAccess(req, hotelId)).status !== 200 || fields.audience) {
+      return res.status(403).json({ error: "Forbidden" });
+    }
+    const uploader = access.email;
+    const originalName = (file as any).originalFilename || (file as any).newFilename;
+    const filePath = (file as any).filepath || (file as any).path;
+    const mimeType = (file as any).mimetype ?? "";
 
-      const category = Array.isArray(fields.category) ? fields.category[0] : fields.category;
-      const author = Array.isArray(fields.author) ? fields.author[0] : fields.author;
-      const description = Array.isArray(fields.description) ? fields.description[0] : fields.description;
-      const promptKey = Array.isArray(fields.promptKey) ? fields.promptKey[0] : fields.promptKey;
+    const category = Array.isArray(fields.category) ? fields.category[0] : fields.category;
+    const author = Array.isArray(fields.author) ? fields.author[0] : fields.author;
+    const description = Array.isArray(fields.description) ? fields.description[0] : fields.description;
+    const promptKey = Array.isArray(fields.promptKey) ? fields.promptKey[0] : fields.promptKey;
 
-      const metadata: Record<string, any> = {};
-      if (category) metadata.category = category;
-      if (author) metadata.author = author;
-      if (description) metadata.description = description;
-      if (promptKey) metadata.promptKey = promptKey;
-      if (fields.notes) metadata.notes = Array.isArray(fields.notes) ? fields.notes[0] : fields.notes;
+    if (!category || !promptKey) return res.status(403).json({ error: "Classification required" });
+    const metadata: Record<string, any> = {};
+    if (category) metadata.category = category;
+    if (author) metadata.author = author;
+    if (description) metadata.description = description;
+    if (promptKey) metadata.promptKey = promptKey;
+    if (fields.notes) metadata.notes = Array.isArray(fields.notes) ? fields.notes[0] : fields.notes;
 
-      // Otros campos extra del form
-      for (const k of Object.keys(fields)) {
-        if (!["hotelId", "uploader", "version", "category", "description", "file", "author", "promptKey", "notes"].includes(k)) {
-          metadata[k] = fields[k];
-        }
-      }
+    // 🚩 Conversión previa: si es PDF, lo pasamos a .txt plano antes de cargar
+    const finalFilePath = filePath;
+    let finalMimeType = mimeType;
+    let extractedText: string | null = null;
 
-      // 🚩 Conversión previa: si es PDF, lo pasamos a .txt plano antes de cargar
-      let finalFilePath = filePath;
-      let finalMimeType = mimeType;
-      let extractedText: string | null = null;
+    if (mimeType.includes("pdf") || filePath.endsWith(".pdf")) {
+      const buffer = fs.readFileSync(filePath);
+      const pdfData = await pdfParse(buffer);
+      const clean = cleanText(pdfData.text || "");
+      extractedText = clean;
+      finalMimeType = "text/plain";
+    }
 
-      if (mimeType.includes("pdf") || filePath.endsWith(".pdf")) {
-        const buffer = fs.readFileSync(filePath);
-        const pdfData = await pdfParse(buffer);
-        const clean = cleanText(pdfData.text || "");
-        extractedText = clean;
-        // DEBUG tamaño
-        const charCount = clean.length;
-        const byteCount = Buffer.byteLength(clean, "utf8");
-        console.log(`[DEBUG] TXT generado: ${charCount} caracteres, ${byteCount} bytes`);
-        const tmpTxtPath = filePath.replace(/\.pdf$/i, ".txt");
-        fs.writeFileSync(tmpTxtPath, clean, "utf8");
-        finalFilePath = tmpTxtPath;
-        finalMimeType = "text/plain";
-      }
+    // Si es texto plano y no viene de PDF, leer para detección de idioma
+    if (extractedText === null && finalMimeType === "text/plain" && fs.existsSync(finalFilePath)) {
+      const raw = fs.readFileSync(finalFilePath, "utf8");
+      extractedText = cleanText(raw || "");
+    }
 
-      // Si es texto plano y no viene de PDF, leer para detección de idioma
-      if (!extractedText && finalMimeType === "text/plain" && fs.existsSync(finalFilePath)) {
-        const raw = fs.readFileSync(finalFilePath, "utf8");
-        extractedText = cleanText(raw || "");
-      }
+    // Detección de idioma usando franc (ISO-639-3)
+    const iso3 = extractedText ? franc(extractedText, { minLength: 32 }) : "und";
+    const iso3to2: Record<string, string> = { spa: "es", eng: "en", por: "pt" };
+    let detectedLang: string = iso3to2[iso3] || (iso3 === 'und' ? 'und' : 'other');
+    const len = (extractedText || '').length;
+    const detectedLangScore = Math.max(0, Math.min(1, len / 2000));
+    const systemDefault = normalizeEnvLang(process.env.SYSTEM_NATIVE_LANGUAGE);
+    const targetLang: 'es' | 'en' | 'pt' = (detectedLang === 'es' || detectedLang === 'en' || detectedLang === 'pt') ? detectedLang as any : systemDefault;
 
-      // Detección de idioma usando franc (ISO-639-3)
-      const iso3 = extractedText ? franc(extractedText, { minLength: 32 }) : "und";
-      const iso3to2: Record<string, string> = { spa: "es", eng: "en", por: "pt" };
-      let detectedLang: string = iso3to2[iso3] || (iso3 === 'und' ? 'und' : 'other');
-      const len = (extractedText || '').length;
-      const detectedLangScore = Math.max(0, Math.min(1, len / 2000));
-      const systemDefault = normalizeEnvLang(process.env.SYSTEM_NATIVE_LANGUAGE);
-      const targetLang: 'es' | 'en' | 'pt' = (detectedLang === 'es' || detectedLang === 'en' || detectedLang === 'pt') ? detectedLang as any : systemDefault;
-
-      // Pipeline normalizado para PDF y TXT
-      const result = await loadDocumentFileForHotel({
-        hotelId,
-        filePath: finalFilePath,
-        originalName,
-        uploader,
-        mimeType: finalMimeType,
-        metadata: {
-          ...metadata,
-          detectedLang,
-          detectedLangScore,
-          targetLang,
-        },
-      });
-
-      // Limpieza: Borra ambos archivos temporales si existen
-      if (finalFilePath !== filePath && fs.existsSync(finalFilePath)) {
-        fs.unlinkSync(finalFilePath);
-      }
-      if (fs.existsSync(filePath)) {
-        fs.unlinkSync(filePath);
-      }
-
-      // Usa la versión retornada por el backend, no una variable local
-      const { ok, version, ...restResult } = result || {};
-      res.status(200).json({
-        ok: true,
-        version,
-        ...restResult,
+    // Pipeline normalizado para PDF y TXT
+    const result = await loadDocumentFileForHotel({
+      hotelId,
+      enforcedCategory: category, enforcedPromptKey: promptKey, targetLang,
+      filePath: finalFilePath,
+      textContent: finalMimeType !== mimeType ? extractedText ?? "" : undefined,
+      originalName,
+      uploader,
+      mimeType: finalMimeType,
+      metadata: {
+        ...metadata,
         detectedLang,
         detectedLangScore,
         targetLang,
-      });
-    } catch (e) {
-      console.error("❌ Error en upload-hotel-document:", e);
-      res.status(500).json({ error: "Processing error", details: (e as Error).message, stack: (e as Error).stack });
-    }
+      },
+    });
 
-  });
+    // Usa la versión retornada por el backend, no una variable local
+    const { ok, version, ...restResult } = result || {};
+    res.status(200).json({
+      ok: true,
+      version,
+      ...restResult,
+      detectedLang,
+      detectedLangScore,
+      targetLang,
+    });
+  } catch {
+    res.status(500).json({ error: "Processing error" });
+  } finally {
+    await Promise.all(uploads.map(file => fs.promises.unlink(file).catch(() => undefined)));
+  }
 }

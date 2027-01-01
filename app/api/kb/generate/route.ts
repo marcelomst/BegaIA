@@ -1,8 +1,8 @@
+import { kbAccess, denied, publicCategory, readRegistry } from "@/lib/categories/normalizeCategoryRegistry";
 // Path: /root/begasist/app/api/kb/generate/route.ts
 import { NextRequest, NextResponse } from 'next/server';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
-import * as fs from 'fs';
 import * as path from 'path';
 import { getHotelConfig } from '@/lib/config/hotelConfig.server';
 import { loadDocumentFileForHotel } from '@/lib/retrieval';
@@ -12,20 +12,11 @@ import { amenityLabel, normalizeAmenityTags } from '@/lib/taxonomy/amenities';
 import {
   upsertHotelContent,
   normalizeVersionToNumber,
-  normalizeVersionToTag
 } from '@/lib/astra/hotelContent';
 import { setCurrentVersionInIndex } from '@/lib/astra/hotelVersionIndex';
 import type { HotelContent } from '@/types/hotelContent';
-import { getAstraDB } from '@/lib/astra/connection';
 import { assertAstraCollectionsExist } from "@/lib/astra/bootstrap";
 import { getCollectionName } from '@/lib/retrieval';
-// 👇 importa tu verifyJWT para validar cookie
-import { verifyJWT } from "@/lib/auth/jwt";
-
-function normalize(v: string | null | undefined): string {
-  return (v ?? "").trim().replace(/^"([\s\S]*)"$/, "$1").replace(/^'([\s\S]*)'$/, "$1");
-}
-
 function inferType(category: string, promptKey: string): HotelContent["type"] {
   const PLAYBOOK_KEYS = new Set([
     "reservation_flow",
@@ -51,10 +42,6 @@ function inferMetaFromFilename(rel: string): { category?: string; promptKey?: st
 function extractTitle(body: string): string | undefined {
   const m = body.match(/^\s*#\s+(.+)\s*$/m);
   return m ? m[1].trim() : undefined;
-}
-
-function getRequestHotelId(req: NextRequest): string {
-  return normalize(req.headers.get("x-hotel-id"));
 }
 
 function toPublicImageUrl(raw: string): string {
@@ -175,101 +162,18 @@ function buildNearbyCarouselPreview(
     .filter(Boolean)
     .slice(0, maxItems);
 }
-async function ensureCategoryRegistered(args: {
-  category: string;
-  promptKey: string;
-  name?: string;
-}) {
-  const db = await getAstraDB();
-  const categoryId = `${args.category}/${args.promptKey}`;
-  const coll = db.collection('category_registry');
-  try {
-    const existing = await coll.findOne({ categoryId });
-    if (existing) return { ok: true, categoryId, existed: true };
-
-    const now = new Date().toISOString();
-    // Insert compatible tanto con Document API como con tabla CQL subyacente
-    await coll.insertOne({
-      categoryId,
-      name: args.name ?? args.promptKey,
-      enabled: true,
-      routerCategory: args.category,
-      routerPromptKey: args.promptKey,
-      retrieverTopK: 6,
-      retrieverFilters: { category: args.category, promptKey: args.promptKey, status: "active" },
-      intents: [],
-      templates: {},
-      fallback: "qa",
-      createdAt: now,
-      updatedAt: now,
-      version: 1,
-    });
-    return { ok: true, categoryId, created: true };
-  } catch (e: any) {
-    const msg = String(e?.message || e);
-    if (
-      !/Collection does not exist/i.test(msg) &&
-      !/Only columns defined in the table schema/i.test(msg) &&
-      !/unknown columns/i.test(msg)
-    ) throw e;
-    // Fallback CQL
-    const { getCassandraClient } = await import('@/lib/astra/connection');
-    const client = getCassandraClient();
-    // Verificar existencia
-    const sel = await client.execute(
-      `SELECT "categoryId" FROM "${process.env.ASTRA_DB_KEYSPACE}"."category_registry" WHERE "categoryId"=? LIMIT 1`,
-      [categoryId], { prepare: true }
-    );
-    if (sel.rowLength > 0) return { ok: true, categoryId, existed: true };
-    const now = new Date();
-    await client.execute(
-      `INSERT INTO "${process.env.ASTRA_DB_KEYSPACE}"."category_registry"
-       ("categoryId", name, enabled, "routerCategory", "routerPromptKey", "retrieverTopK", "retrieverFilters", intents, templates, fallback, version, "createdAt", "updatedAt")
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [categoryId, args.name ?? args.promptKey, true, args.category, args.promptKey, 6, { category: args.category, promptKey: args.promptKey, status: 'active' }, [], {}, 'qa', 1, now, now],
-      { prepare: true }
-    );
-    return { ok: true, categoryId, created: true };
-  }
-}
 
 export async function POST(req: NextRequest) {
-  // 1) auth por header o query (scripts / curl)
-  const search = new URL(req.url).searchParams;
-  const hdrKey = normalize(req.headers.get("x-admin-key"));
-  const qpKey = normalize(search.get("x-admin-key") || search.get("admin_key") || search.get("adminKey"));
-  const providedKey = hdrKey || qpKey;
-  const envKey = normalize(process.env.ADMIN_API_KEY);
-  const headerAuthOk = !!envKey && providedKey === envKey;
-
-  // 2) auth por cookie (panel)
-  let cookieAuthOk = false;
-  const token = req.cookies.get("token")?.value;
-  if (token) {
-    const payload = await verifyJWT(token);
-    cookieAuthOk = !!payload;
-  }
-
-  if (!headerAuthOk && !cookieAuthOk) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-
-  // Nota: no creamos colecciones automáticamente en este proyecto.
-  // Solo verificamos existencia más abajo, cuando conozcamos el hotelId.
-
   try {
     const parsed = await req.json();
     const { hotelId, autoEnrich = false, upload = true, overrides } = parsed || {};
     if (!hotelId) return NextResponse.json({ error: 'hotelId requerido' }, { status: 400 });
-    const requestHotelId = getRequestHotelId(req);
-    if (!requestHotelId) {
-      return NextResponse.json({ error: "Forbidden (x-hotel-id)" }, { status: 403 });
-    }
-    if (requestHotelId !== "system" && requestHotelId !== hotelId) {
-      return NextResponse.json({ error: "Forbidden (x-hotel-id)" }, { status: 403 });
-    }
+    const access = await kbAccess(req, hotelId);
+    if (access.status !== 200) return denied(access.status);
+    if (typeof upload !== "boolean") return NextResponse.json({ error: "Invalid upload" }, { status: 400 });
 
     const cfg = await getHotelConfig(hotelId);
+    if (cfg && cfg.hotelId !== hotelId) return denied(403);
     if (!cfg) return NextResponse.json({ error: 'Hotel no encontrado' }, { status: 404 });
 
     // 3) Verificar que existan las colecciones requeridas (no crear)
@@ -282,7 +186,7 @@ export async function POST(req: NextRequest) {
         await assertAstraCollectionsExist([hotelVectorCollection]);
       } catch (e: any) {
         return NextResponse.json(
-          { error: 'Astra collections missing', detail: String(e?.message || e) },
+          { error: 'Astra collections missing' },
           { status: 500 }
         );
       }
@@ -428,8 +332,6 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, count: Object.keys(out).length, files: out });
     }
 
-    const tmpBase = `/tmp/kb_gen_${hotelId}_${Date.now()}`;
-    await fs.promises.mkdir(tmpBase, { recursive: true });
     const results: any[] = [];
 
     for (const [rel, content] of Object.entries(files)) {
@@ -439,30 +341,29 @@ export async function POST(req: NextRequest) {
         continue;
       }
 
-      await ensureCategoryRegistered({ category: meta.category, promptKey: meta.promptKey });
-
-      const tmpPath = path.join(tmpBase, path.basename(rel));
-      await fs.promises.writeFile(tmpPath, content, 'utf8');
+      const categoryId = meta.category + "/" + meta.promptKey;
+      const registry = await readRegistry(categoryId);
+      if (!registry || !publicCategory(categoryId, registry)) {
+        results.push({ file: rel, skipped: true, reason: "Not publishable" });
+        continue;
+      }
 
       const ingest = await loadDocumentFileForHotel({
         hotelId,
-        filePath: tmpPath,
+        textContent: content,
         originalName: path.basename(rel),
         enforcedCategory: meta.category,
         enforcedPromptKey: meta.promptKey,
         targetLang: meta.lang,
-        uploader: 'admin@panel',
+        uploader: access.email,
         mimeType: 'text/plain',
         metadata: { category: meta.category, promptKey: meta.promptKey, targetLang: meta.lang },
-      }).catch((e: any) => ({ error: e?.message || String(e) }));
-
-      await fs.promises.unlink(tmpPath).catch(() => { });
-      if ((ingest as any)?.error) {
-        results.push({ file: rel, error: (ingest as any).error });
-        continue;
+      });
+      if (!ingest?.ok || !/^v[0-9]+$/.test(ingest.version) || !ingest.count) {
+        throw new Error("Incomplete ingestion");
       }
 
-      const versionTag = normalizeVersionToTag((ingest as any)?.version || (ingest as any)?.versionTag || "v1");
+      const versionTag = ingest.version;
       const versionNumber = normalizeVersionToNumber(versionTag);
 
       const record: HotelContent = {
@@ -494,8 +395,8 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    return NextResponse.json({ ok: true, uploaded: results.length, results });
+    return NextResponse.json({ ok: true, uploaded: results.filter(r => r.versionTag).length, results });
   } catch (err: any) {
-    return NextResponse.json({ error: err.message || 'Error' }, { status: 500 });
+    return NextResponse.json({ error: 'Generation failed' }, { status: 500 });
   }
 }

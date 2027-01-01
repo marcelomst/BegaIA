@@ -1,3 +1,5 @@
+import { kbAccess, denied } from "@/lib/categories/normalizeCategoryRegistry";
+import { normalizePlaybook } from "@/lib/astra/systemPlaybook";
 // API: /api/hotel-document-original
 // Devuelve el documento original (texto plano)
 // - Hoteles normales: desde hotel_text_collection (concatena textPart por chunkIndex)
@@ -12,23 +14,22 @@
 //  - system: id ó (promptKey + version)
 
 import { NextRequest, NextResponse } from "next/server";
-import { getOriginalTextChunksFromAstra } from "@/lib/astra/hotelTextCollection";
+import { getOriginalTextChunksFromAstra, orderedOriginal, OriginalIdentityMismatch } from "@/lib/astra/hotelTextCollection";
 import { getAstraDB } from "@/lib/astra/connection";
 
 export async function GET(req: NextRequest) {
     try {
         const { searchParams } = new URL(req.url);
         const hotelId = searchParams.get("hotelId");
+        const access = await kbAccess(req, hotelId);
+        if (access.status !== 200) return denied(access.status);
+        if (!hotelId) return denied(403);
         const originalName = searchParams.get("originalName");
         const version = searchParams.get("version");
         const id = searchParams.get("id");
         const promptKey = searchParams.get("promptKey");
         const format = (searchParams.get("format") || "txt").toLowerCase();
         const download = searchParams.get("download") === "1";
-
-        if (!hotelId) {
-            return NextResponse.json({ error: "hotelId requerido" }, { status: 400 });
-        }
 
         // MODO SYSTEM: leer de system_playbook por id o (promptKey+version)
         if (hotelId === "system") {
@@ -48,9 +49,12 @@ export async function GET(req: NextRequest) {
             } else if (promptKey && version) {
                 const cursor = await spb.find({ promptKey, version }).limit(1);
                 const arr = await cursor.toArray();
-                doc = arr?.[0]?.document ?? null;
+                doc = arr?.[0] ?? null;
             }
 
+            doc = normalizePlaybook(doc);
+            if (doc && ((id && String(doc._id) !== id) || (promptKey && doc.promptKey !== promptKey) ||
+                (searchParams.has("version") && doc.version !== version))) return denied(403);
             if (!doc) {
                 return NextResponse.json({ error: "no_found" }, { status: 404 });
             }
@@ -87,7 +91,7 @@ export async function GET(req: NextRequest) {
             );
         }
 
-        const chunks = await getOriginalTextChunksFromAstra({ hotelId, originalName, version });
+        const chunks = orderedOriginal(await getOriginalTextChunksFromAstra({ hotelId, originalName, version }), { hotelId, originalName, version });
         if (!Array.isArray(chunks) || chunks.length === 0) {
             return NextResponse.json(
                 { error: "no_found", message: "No hay texto original para ese documento" },
@@ -95,13 +99,7 @@ export async function GET(req: NextRequest) {
             );
         }
 
-        // Ordenar por chunkIndex y concatenar
-        const ordered = chunks
-            .map((c: any) => ({
-                chunkIndex: typeof c.chunkIndex === "number" ? c.chunkIndex : 0,
-                textPart: typeof c.textPart === "string" ? c.textPart : "",
-            }))
-            .sort((a, b) => a.chunkIndex - b.chunkIndex);
+        const ordered = chunks.map(({ chunkIndex, textPart }) => ({ chunkIndex, textPart }));
 
         if (format === "json") {
             return NextResponse.json(
@@ -122,11 +120,11 @@ export async function GET(req: NextRequest) {
             headers: {
                 "Content-Type": "text/plain; charset=utf-8",
                 // inline o attachment según flag
-                "Content-Disposition": `${download ? "attachment" : "inline"}; filename="${encodeURIComponent(originalName)}-${version}.txt"`,
+                "Content-Disposition": `${download ? "attachment" : "inline"}; filename="${encodeURIComponent(originalName)}-${encodeURIComponent(version)}.txt"`,
             },
         });
-    } catch (e: any) {
-        console.error("/api/hotel-document-original error:", e?.message || e);
-        return NextResponse.json({ error: e?.message || "server_error" }, { status: 500 });
+    } catch (error) {
+        if (error instanceof OriginalIdentityMismatch) return denied(403);
+        return NextResponse.json({ error: "Document unavailable" }, { status: 500 });
     }
 }

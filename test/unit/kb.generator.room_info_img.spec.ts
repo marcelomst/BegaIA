@@ -6,7 +6,7 @@ import { POST } from "@/app/api/kb/generate/route";
 
 const forbidden = vi.hoisted(() => vi.fn(() => { throw new Error("Preview must stay local"); }));
 vi.mock("@/lib/config/hotelConfig.server", () => ({ getHotelConfig: async (id: string) => id === demo.hotelId ? structuredClone(demo) : null }));
-vi.mock("@/lib/auth/jwt", () => ({ verifyJWT: forbidden }));
+vi.mock("@/lib/auth/jwt", () => ({ verifyJWT: async (token: string) => token === "preview" ? { hotelId: demo.hotelId, roleLevel: 10, email: "staff@example.test" } : null }));
 vi.mock("@/lib/astra/connection", () => ({ getAstraDB: forbidden, getCassandraClient: forbidden }));
 vi.mock("@/lib/astra/bootstrap", () => ({ assertAstraCollectionsExist: forbidden }));
 vi.mock("@/lib/astra/hotelContent", () => ({ upsertHotelContent: forbidden }));
@@ -60,13 +60,15 @@ it("genera la vista previa ES de hotel999 con el contexto normalizado de la ruta
   vi.stubEnv("ADMIN_API_KEY", "synthetic-preview-only");
   const response = await POST(new NextRequest("http://localhost/api/kb/generate", {
     method: "POST",
-    headers: { "x-hotel-id": demo.hotelId, "x-admin-key": "synthetic-preview-only" },
+    headers: { "x-hotel-id": demo.hotelId, authorization: "Bearer preview" },
     body: JSON.stringify({ hotelId: demo.hotelId, upload: false, autoEnrich: false }),
   }));
   expect(response.status).toBe(200);
   expect(forbidden).not.toHaveBeenCalled();
   const { files } = await response.json() as { files: Record<string, string> };
+  expect(Object.keys(files)).toHaveLength(25);
   for (const [key, body] of Object.entries(files)) {
+    expect(body.trim()).not.toBe("");
     expect(body, key).not.toMatch(/\[\[|\{\{|\[object Object\]|\bundefined\b/);
   }
 

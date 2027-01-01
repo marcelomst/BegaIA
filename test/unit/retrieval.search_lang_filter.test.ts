@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 // Mock embeddings and ChatOpenAI to avoid network and satisfy translation module imports
 vi.mock('@langchain/openai', () => ({
     OpenAIEmbeddings: class {
-        async embedQuery(_q: string) { return Array(5).fill(0.1); }
+        async embedQuery(_q: string) { return Array(1536).fill(0.1); }
     },
     ChatOpenAI: class {
         constructor(_opts?: any) { }
@@ -28,8 +28,8 @@ class FakeCollection {
         return {
             async toArray() {
                 if (includeSim && byCategory) {
-                    // Match branch in searchFromAstra(category) expecting nested doc shape
-                    return filtered.map(d => ({ document: { document: d }, similarity: 0.99 }));
+                    // Collection.find returns WithSim records after SDK deserialization.
+                    return filtered.map(d => ({ ...d, $similarity: 0.99 }));
                 }
                 // For other cases (including final fallback), return top-level docs
                 return filtered;
@@ -39,15 +39,17 @@ class FakeCollection {
 }
 
 // Mock getHotelAstraCollection to return our fake collection
-// Provide $vector arrays (length 5 to match our embedder stub)
-const fakeDocsBase = [
-    { _id: '1', hotelId: 'h1', version: 'v1', uploadedAt: '2025-01-01T00:00:00.000Z', category: 'retrieval_based', text: 'DOC ES', targetLang: 'es', $vector: [0.1, 0.1, 0.1, 0.1, 0.1] },
-    { _id: '2', hotelId: 'h1', version: 'v1', uploadedAt: '2025-01-01T00:00:01.000Z', category: 'retrieval_based', text: 'DOC PT', targetLang: 'pt', $vector: [0.1, 0.1, 0.1, 0.1, 0.1] },
-    { _id: '3', hotelId: 'h1', version: 'v1', uploadedAt: '2025-01-01T00:00:02.000Z', category: 'retrieval_based', text: 'DOC EN', targetLang: 'en', $vector: [0.1, 0.1, 0.1, 0.1, 0.1] },
-];
+const fakeDocsBase = ['es', 'pt', 'en'].map((targetLang, i) => ({
+    _id: String(i + 1), hotelId: 'h1', version: 'v1', uploadedAt: new Date(2025, 0, 1, 0, 0, i).toISOString(),
+    category: 'retrieval_based', promptKey: 'kb_general', audience: 'public',
+    originalName: 'kb_general.' + targetLang + '.txt', text: 'DOC ' + targetLang.toUpperCase(), targetLang, $vector: Array(1536).fill(0.1),
+}));
 let fakeCol!: FakeCollection;
 
 vi.mock('@/lib/astra/connection', () => ({
+    getAstraDB: () => ({ collection: (name: string) => ({
+        findOne: async (key: object) => name === 'hotel_version_index' ? { ...key, currentVersion: 'v1' } : null,
+    }) }),
     getHotelAstraCollection: (_hotelId: string) => fakeCol,
 }));
 
@@ -76,9 +78,16 @@ describe('searchFromAstra language filter', () => {
     it('falls back to no filter when userLang not supported and no filters.targetLang', async () => {
         // userLang=it (unsupported) => no targetLang added; baseFilter only hotelId+version+category
         const results = await searchFromAstra('ciao', 'h1', { category: 'retrieval_based' }, 'it');
-        // In our implementation, normalizeLang('it') => 'other' => no targetLang filter
-        // Then category branch returns most similar; our fake returns all with similarity, then code applies semantic threshold 0.95
-        // We set similarity 0.99, so all pass -> returns texts in insertion order
         expect(results).toEqual(['DOC ES', 'DOC PT', 'DOC EN']);
     });
+});
+
+it('excludes unknown audience, internal records and other hotels', async () => {
+    const base = fakeDocsBase[0];
+    fakeCol = new FakeCollection([
+        base, { ...base, audience: 'unknown' }, { ...base, audience: 'internal' },
+        { ...base, hotelId: 'h2' }, { ...base, category: 'support', promptKey: 'channel_manager' },
+        { ...base, promptKey: undefined, audience: undefined },
+    ]);
+    expect(await searchFromAstra('consulta', 'h1', {}, 'es')).toEqual(['DOC ES']);
 });

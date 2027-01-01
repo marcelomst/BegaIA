@@ -536,7 +536,7 @@ describe("SaaS V2", () => {
     expect(adapter.writeCalls()).toBe(32);
   });
 
-  it("recupera por promptKey e idioma y detecta el lector que espera document", async () => {
+  it("recupera por promptKey e idioma con documentos directos y envueltos", async () => {
     const docs = (await loadSeedDocuments(expectedFingerprint)).filter(d => d.objectName === "system_playbook").map(d => d.value);
     const source = readFileSync("seeds/system_playbook.seed.jsonl", "utf8").split(/\r?\n/).filter(l => l.startsWith("{"));
     expect(docs).toEqual(source.map(line => ({ ...JSON.parse(line), langIso1: "es", uploadedAt: "2026-11-25T00:00:00.000Z" })));
@@ -552,7 +552,7 @@ describe("SaaS V2", () => {
         const params = { promptKey: String(doc.promptKey), langIso1: "es" };
         wrapped = false;
         expect(await find(params).toArray()).toEqual([doc]);
-        expect(await getLatestPlaybook(params)).toBeNull();
+        expect(await getLatestPlaybook(params)).toEqual(doc);
         wrapped = true;
         expect(await getLatestPlaybook(params)).toEqual(doc);
         expect(await getLatestPlaybook({ ...params, langIso1: "en" })).toBeNull();

@@ -1,57 +1,26 @@
-// /app/api/hotels/upload-docs/route.ts
+import { kbAccess, denied } from "@/lib/categories/normalizeCategoryRegistry";
+// Path: app/api/hotels/upload-docs/route.ts
 import { NextRequest, NextResponse } from "next/server";
-import formidable from "formidable";
 import { loadDocumentFileForHotel } from "@/lib/retrieval";
-import { promises as fs } from "fs";
-import path from "path";
-
-// Necesario para deshabilitar el bodyParser
-export const config = {
-  api: { bodyParser: false }
-};
-
-async function parseForm(req: Request): Promise<{ fields: any, files: any }> {
-  const form = formidable({ multiples: false, uploadDir: "/tmp", keepExtensions: true });
-  return new Promise((resolve, reject) => {
-    form.parse(req as any, (err: any, fields: any, files: any) => {
-      if (err) reject(err);
-      else resolve({ fields, files });
-    });
-  });
-}
 
 export async function POST(req: NextRequest) {
-  // Validación de usuario/hotel (ejemplo simple, mejorá para usar auth real)
-  const hotelId = req.headers.get("x-hotel-id"); // o sacalo del token, etc.
-  const uploader = req.headers.get("x-user-email") || "admin@unknown";
-
-  if (!hotelId) {
-    return NextResponse.json({ error: "hotelId requerido" }, { status: 401 });
-  }
-
+  const access = await kbAccess(req, req.headers.get("x-hotel-id"));
+  if (access.status !== 200) return denied(access.status);
   try {
-    const { fields, files } = await parseForm(req as any);
-    const file = files.file; // nombre input="file"
-    if (!file) return NextResponse.json({ error: "Archivo requerido" }, { status: 400 });
-
-    const filePath = file.filepath || file.path;
-    const originalName = file.originalFilename || file.name;
-    const mimeType = file.mimetype || "application/pdf";
-
+    const form = await req.formData();
+    if (["hotelId", "file", "category", "promptKey"].some(k => form.getAll(k).length > 1) ||
+        form.has("audience") || (form.has("hotelId") && form.get("hotelId") !== access.hotelId)) return denied(403);
+    if (!form.get("category") || !form.get("promptKey")) return denied(403);
+    const file = form.get("file");
+    if (!file || typeof file === "string") return NextResponse.json({ error: "Archivo requerido" }, { status: 400 });
     const result = await loadDocumentFileForHotel({
-      hotelId,
-      filePath,
-      originalName,
-      uploader,
-      mimeType,
-      metadata: {} // Podés agregar más metadata acá si querés
+      hotelId: access.hotelId, uploader: access.email,
+      textContent: await file.text(), originalName: file.name, mimeType: file.type,
+      enforcedCategory: form.get("category")?.toString(),
+      enforcedPromptKey: form.get("promptKey")?.toString(),
     });
-
-    // Opcional: borrar el archivo temporal
-    await fs.unlink(filePath);
-
     return NextResponse.json(result);
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 });
+  } catch {
+    return NextResponse.json({ error: "Processing error" }, { status: 500 });
   }
 }
