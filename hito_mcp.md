@@ -19960,3 +19960,44 @@ commercial_readiness: pending
 **Límites**
 
 La actualización del contrato existente fortalece la trazabilidad entre el seed canónico y las condiciones de uso en SaaS. Sólo se verificó la identidad contractual local. No hubo conexión a Astra, aprovisionamiento, cutover ni habilitación comercial. Siguen pendientes H12, H13, H14, la lectura de documentos directos por `getLatestPlaybook` y la interpretación de `audience: internal`. El runtime conversacional y los consumidores KB permanecen sin cambios.
+
+---
+
+### KB-DEMO-SAAS-CONSUMER-COMPATIBILITY-FIX-01
+
+01/01/2027 · `existing_repo_change` · `hito_plus_evolucion`
+
+Los consumidores KB resuelven en local los cinco pendientes del [bootstrap Astra Demo SaaS V2](docs/development/demo-astra-baseline.md#consumidores-kb-en-astra-v2). Se verificaron las 27 categorías y 81 plantillas, los overrides, los originales y el contenido hotelero por CQL, los playbooks directos y la audiencia interna. Las operaciones documentales exigen autorización y aislamiento por hotel. Se conserva el fallback global legítimo de `system`.
+
+```yaml
+technical_commit: present
+commit_hash: f316b8d26cc13dbfa890bd0f82d9fc296ed4ea55
+commit_parent: 08336031fd21753e037998197dccf36ef7d47de1
+commit_subject: "fix(kb): align Demo SaaS consumers with Astra V2 and enforce publication consistency"
+technical_push: confirmed
+remote: origin
+remote_ref: refs/heads/main
+guardian_verdict: valid
+canonicality_impact: fortalece
+operational_kb_accredited: false
+real_provisioning_authorized: false
+commercial_readiness: NOT_ACCREDITED
+runtime_boxes_audit:
+  touched: []
+  reviewed:
+    - runtime.messageHandler.bodyLLM.operationalCorridors.faqPoliciesAmenities
+  forbidden_touched: []
+  undeclared_touched: []
+  parity_tests:
+    status: present
+    details: ["78/78 Handler/Graph", "F04-38 y contexto de reserva preservados"]
+  code_refs_status: unknown
+  runtime_map_refresh_required: false
+  verdict: valid
+```
+
+**Evidencia de Guardian**
+
+- El índice conserva la autoridad de publicación. La validación y la recuperación comparten la interpretación de la identidad física. La selección de versiones comprueba la ocupación y protege la versión activa frente a publicaciones pendientes o fallidas.
+- B01, B02_R1, B03 y la conciliación de validaciones quedaron resueltos. Pasaron 539/539 pruebas en 24 suites, sin omisiones, y 41/41 controles independientes. TypeScript y los controles de diferencias antes y después del commit pasaron.
+- La simulación publicó y recuperó 25/25 documentos de `hotel999`, de un fragmento cada uno. No hubo conexión a Astra, embeddings ni ingestión reales. Siguen pendientes la acreditación operacional, la promoción, el rollback y el cutover. Los [límites y trabajos diferidos](docs/development/demo-astra-baseline.md#consumidores-kb-en-astra-v2) se mantienen en el contrato.

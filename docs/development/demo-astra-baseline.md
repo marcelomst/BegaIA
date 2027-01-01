@@ -77,11 +77,44 @@ y check-in a las 15:00. Su SHA-256 es
 El seed excluye usuarios operacionales, credenciales, históricos y embeddings.
 Los demás objetos comienzan vacíos.
 
-La integridad del seed deja pendientes cinco verificaciones de los consumidores KB.
-H12 cubre los lectores de mapas y plantillas, H13 el uso de mayúsculas y minúsculas
-en `category_overrides` y H14 la persistencia documental de originales.
-Además, `getLatestPlaybook` espera `row.document` frente a documentos directos
-y falta resolver la interpretación operacional de `audience: internal`.
+## Consumidores KB en Astra V2
+
+El [hito de compatibilidad](../../hito_mcp.md#kb-demo-saas-consumer-compatibility-fix-01)
+(`f316b8d26cc13dbfa890bd0f82d9fc296ed4ea55`) verificó en local los cinco pendientes del seed.
+
+| Pendiente | Resultado local |
+| --- | --- |
+| H12 | El lector normaliza mapas del registro y conserva 81 plantillas de 27 categorías. |
+| H13 | Los consumidores de `category_overrides` admiten la capitalización de los campos CQL. |
+| H14 | La persistencia de originales usa CQL con autorización y aislamiento por hotel. |
+| System Playbooks | `getLatestPlaybook` admite documentos directos y conserva el fallback global legítimo de `system`. |
+| Audiencia | La recuperación pública excluye contenido `internal` y registros sin autoridad pública acreditada. |
+
+El índice de versiones determina qué versión está publicada. La selección
+comprueba la ocupación física para evitar reutilizar versiones incompatibles.
+Se protege la versión activa y se evita que otra publicación active vectores
+de intentos pendientes o fallidos. La validación y la recuperación aplican
+la misma regla de identidad al contrastar contenido, índice y vectores.
+
+El SDK `@datastax/astra-db-ts@2.0.1` retira la envoltura de transporte.
+El documento físico debe incluir como propiedades propias `hotelId`,
+`category`, `promptKey`, `targetLang`, `version` y `originalName`. Los datos
+anidados pueden restringir la identificación. No completan campos ausentes.
+Se rechazan contradicciones e imitaciones físicas de la envoltura. Si aparece
+`$similarity`, su valor debe ser finito. Se admite `pageContent` histórico con
+identidad completa. Los históricos sin identidad acreditable quedan fuera de
+la recuperación pública sin borrado ni migración automática.
+
+**Límites de la simulación.** Los 25 documentos publicados y recuperados de
+`hotel999` caben en un fragmento cada uno, límite de la vectorización de una
+versión activa. No hubo conexión, embeddings ni ingestión reales. La revisión
+local del SDK deja pendientes la interoperabilidad con Astra SaaS, la recuperación
+semántica real, la atomicidad distribuida y la concurrencia entre publicadores
+independientes. Siguen vigentes las restricciones de aprovisionamiento y promoción.
+
+Se difieren la reparación del vectorizador masivo independiente, la migración
+o reparación de históricos, la adaptación de scripts Developer, el ordenamiento
+vectorial explícito y el listado general de originales.
 
 ## Autorización administrativa de uso único
 

@@ -38,10 +38,18 @@ Las simulaciones locales cubren nueve colecciones, nueve tablas, 33 registros
 sintéticos, autorización de uso único, control de capacidad y recuperación
 sin sobrescritura.
 
-Quedan pendientes la acreditación del SCB, credenciales, permisos, capacidad
-y esquema físico real, así como la compatibilidad de consumidores KB.
-El aprovisionamiento, la aplicación y verificación reales, la promoción,
-el rollback y el cutover siguen pendientes. Se conserva el nivel de readiness comercial.
+**Actualización KB del 01/01/2027** · `KB-DEMO-SAAS-CONSUMER-COMPATIBILITY-FIX-01`
+(`f316b8d26cc13dbfa890bd0f82d9fc296ed4ea55`).
+
+Los consumidores KB son compatibles en local con el contrato V2. Se verificaron
+los cinco pendientes del seed y se publicaron y recuperaron 25 documentos en
+simulación. La KB operacional y la preparación comercial siguen sin acreditarse.
+
+Falta acreditar SCB, credenciales, permisos, cuota, capacidad y esquema físico,
+interoperabilidad con Astra SaaS, recuperación semántica real, atomicidad
+distribuida y concurrencia entre publicadores. El aprovisionamiento real sigue
+sin autorización. Quedan pendientes la aplicación y verificación remotas,
+la promoción, el rollback operacional y el cutover.
 
 ---
 
